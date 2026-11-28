@@ -12,6 +12,7 @@ path = "src/main.rs"
 cad_core = { path = "../cad_core" }
 cad_io = { path = "../cad_io" }
 cad_batch = { path = "../cad_batch" }
+cad_command = { path = "../cad_command" }
 
 [lints]
 workspace = true

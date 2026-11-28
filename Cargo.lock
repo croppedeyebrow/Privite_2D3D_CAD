@@ -582,6 +582,7 @@ name = "cad_cli"
 version = "0.1.0"
 dependencies = [
  "cad_batch",
+ "cad_command",
  "cad_core",
  "cad_io",
 ]

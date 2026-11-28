@@ -25,7 +25,8 @@ fn print_help() {
          \x20 export <path.cadproj> [output.svg]\n\
          \x20 batch-export <directory>\n\
          \x20 inspect <path.cadproj>\n\
-         \x20 recover <path.cadproj>"
+         \x20 recover <path.cadproj>\n\
+         \x20 run <in.cadproj> <out.cadproj> line|circle|move|undo ..."
     );
 }
 
@@ -40,6 +41,7 @@ fn run(command: &str, args: impl Iterator<Item = String>) -> Result<(), String> 
         "batch-export" => run_batch_export(args),
         "inspect" => run_inspect(args),
         "recover" => run_recover(args),
+        "run" => run_script(args),
         other => Err(format!("unknown command '{other}' (see --help)")),
     }
 }
@@ -107,6 +109,26 @@ fn run_inspect(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     }
     println!("entities: {}", project.drawing.entities.len());
     println!("dimensions: {}", project.drawing.dimensions.len());
+    Ok(())
+}
+
+/// Replays named commands onto a copy of `input` and writes `output`.
+/// The input file is never modified. A failed command writes nothing.
+fn run_script(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let input = next_arg(&mut args, "run <in.cadproj> <out.cadproj> <commands...>")?;
+    let output = next_arg(&mut args, "run <in.cadproj> <out.cadproj> <commands...>")?;
+    let words: Vec<String> = args.collect();
+    let borrowed: Vec<&str> = words.iter().map(String::as_str).collect();
+    let commands = cad_command::parse_script(borrowed)
+        .map_err(|message| format!("could not parse commands: {message}"))?;
+
+    let mut project = cad_io::load_project(Path::new(&input))
+        .map_err(|e| format!("failed to load {input}: {e}"))?;
+    cad_command::apply_script(&mut project, &commands)
+        .map_err(|e| format!("command failed, {output} was not written: {e}"))?;
+    cad_io::save_project(&project, Path::new(&output))
+        .map_err(|e| format!("failed to write {output}: {e}"))?;
+    println!("ran {} command(s): {input} -> {output}", commands.len());
     Ok(())
 }
 
@@ -317,5 +339,77 @@ mod tests {
     fn unknown_command_is_an_error() {
         let result = run("does-not-exist", args(&[]));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn run_replays_line_circle_move_and_undo() {
+        let dir = temp_dir();
+        let input = dir.join("in.cadproj");
+        let output = dir.join("out.cadproj");
+        cad_io::save_project(&Project::default(), &input).unwrap();
+
+        let result = run(
+            "run",
+            args(&[
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "line",
+                "1",
+                "0",
+                "0",
+                "100",
+                "0",
+                "circle",
+                "2",
+                "50",
+                "30",
+                "10",
+                "move",
+                "1",
+                "5",
+                "0",
+                "undo",
+            ]),
+        );
+        assert!(result.is_ok(), "{result:?}");
+
+        let loaded = cad_io::load_project(&output).unwrap();
+        let mut expected = Project::default();
+        let script = cad_command::parse_script([
+            "line", "1", "0", "0", "100", "0", "circle", "2", "50", "30", "10", "move", "1", "5",
+            "0", "undo",
+        ])
+        .unwrap();
+        cad_command::apply_script(&mut expected, &script).unwrap();
+        assert_eq!(loaded.drawing, expected.drawing);
+        assert_eq!(loaded.drawing.entities.len(), 2);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn run_leaves_files_untouched_when_a_command_fails() {
+        let dir = temp_dir();
+        let input = dir.join("in.cadproj");
+        let output = dir.join("out.cadproj");
+        cad_io::save_project(&Project::default(), &input).unwrap();
+        let original = fs::read(&input).unwrap();
+
+        let result = run(
+            "run",
+            args(&[
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "move",
+                "1",
+                "1",
+                "0",
+            ]),
+        );
+        assert!(result.is_err());
+        assert!(!output.exists());
+        assert_eq!(fs::read(&input).unwrap(), original);
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

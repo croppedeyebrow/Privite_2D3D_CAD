@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod registry;
+
+pub use registry::{apply_named, apply_script, parse_script, NamedCommand};
+
 use cad_core::{
     Arc, Circle, CoreError, Dimension, DimensionId, Drawing, Entity, EntityGeometry, EntityId,
     Group, GroupId, Layer, LayerId, LengthMm, Line, Point2, Polyline, Project, Rectangle, Text,
@@ -62,6 +66,9 @@ pub enum DrawingCommand {
 pub enum CommandError {
     Core(CoreError),
     Validation(ValidationReport),
+    /// `undo` was requested and this session has no command to reverse.
+    /// The project is left unchanged.
+    NothingToUndo,
 }
 
 impl From<CoreError> for CommandError {
@@ -77,6 +84,7 @@ impl std::fmt::Display for CommandError {
             Self::Validation(report) => {
                 write!(f, "validation failed with {} issue(s)", report.issues.len())
             }
+            Self::NothingToUndo => write!(f, "nothing to undo"),
         }
     }
 }

@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cad_command::{CommandHistory, DrawingCommand};
+use cad_command::{apply_named, CommandError, CommandHistory, DrawingCommand, NamedCommand};
 use cad_core::{
-    AngleRad, Entity, EntityGeometry, EntityId, Group, GroupId, LayerId, LengthMm, Project,
+    AngleRad, Entity, EntityGeometry, EntityId, Group, GroupId, LayerId, LengthMm, Point2, Project,
     DEFAULT_LAYER_ID,
 };
 use cad_render::RenderPrimitive;
@@ -268,15 +268,19 @@ impl CadApp {
         }
     }
 
-    fn undo(&mut self) {
-        match self.history.undo(&mut self.session.project) {
-            Ok(true) => {
+    fn apply_registry(&mut self, command: &NamedCommand) {
+        match apply_named(&mut self.history, &mut self.session.project, command) {
+            Ok(()) => {
                 self.session.mark_dirty();
                 self.status_message = None;
             }
-            Ok(false) => {}
+            Err(CommandError::NothingToUndo) => {}
             Err(err) => self.status_message = Some(err.to_string()),
         }
+    }
+
+    fn undo(&mut self) {
+        self.apply_registry(&NamedCommand::Undo);
     }
 
     fn redo(&mut self) {
@@ -885,11 +889,19 @@ impl CadApp {
                     if screen_delta.0.abs() > f32::EPSILON || screen_delta.1.abs() > f32::EPSILON {
                         let dx = f64::from(screen_delta.0 / self.camera.zoom);
                         let dy = f64::from(-screen_delta.1 / self.camera.zoom);
-                        self.execute(DrawingCommand::MoveEntities {
-                            ids: entity_ids,
-                            dx: LengthMm(dx),
-                            dy: LengthMm(dy),
-                        });
+                        if entity_ids.len() == 1 {
+                            self.apply_registry(&NamedCommand::Move {
+                                id: entity_ids[0],
+                                dx: LengthMm(dx),
+                                dy: LengthMm(dy),
+                            });
+                        } else {
+                            self.execute(DrawingCommand::MoveEntities {
+                                ids: entity_ids,
+                                dx: LengthMm(dx),
+                                dy: LengthMm(dy),
+                            });
+                        }
                     }
                 }
                 DrawState::BoxSelect { anchor } => {
@@ -964,7 +976,13 @@ impl CadApp {
             (Tool::Line, DrawState::Idle) => self.draw_state = DrawState::LineStart(point),
             (Tool::Line, DrawState::LineStart(start)) => {
                 self.draw_state = DrawState::Idle;
-                self.add_entity(tool::line_geometry(start, point));
+                let id = self.alloc_entity_id();
+                self.apply_registry(&NamedCommand::Line {
+                    id,
+                    layer_id: self.current_layer,
+                    start: Point2::new(start.0, start.1),
+                    end: Point2::new(point.0, point.1),
+                });
             }
             (Tool::Rectangle, DrawState::Idle) => {
                 self.draw_state = DrawState::RectangleStart(point);
@@ -976,7 +994,17 @@ impl CadApp {
             (Tool::Circle, DrawState::Idle) => self.draw_state = DrawState::CircleCenter(point),
             (Tool::Circle, DrawState::CircleCenter(circle_center)) => {
                 self.draw_state = DrawState::Idle;
-                self.add_entity(tool::circle_geometry(circle_center, point));
+                let geometry = tool::circle_geometry(circle_center, point);
+                let EntityGeometry::Circle(circle) = geometry else {
+                    return;
+                };
+                let id = self.alloc_entity_id();
+                self.apply_registry(&NamedCommand::Circle {
+                    id,
+                    layer_id: self.current_layer,
+                    center: circle.center,
+                    radius: circle.radius,
+                });
             }
             (Tool::Arc, DrawState::Idle) => self.draw_state = DrawState::ArcCenter(point),
             (Tool::Arc, DrawState::ArcCenter(arc_center)) => {
@@ -1397,6 +1425,22 @@ mod tests {
         assert!(app.session.path.is_none());
         assert!(!app.session.is_dirty());
         assert_eq!(app.session.save_label(), "새 문서");
+    }
+
+    #[test]
+    fn line_registry_matches_the_canvas_line_geometry() {
+        let command = NamedCommand::Line {
+            id: EntityId::new(1),
+            layer_id: DEFAULT_LAYER_ID,
+            start: Point2::new(0.0, 0.0),
+            end: Point2::new(10.0, 0.0),
+        };
+        let mut project = Project::default();
+        apply_named(&mut CommandHistory::default(), &mut project, &command).unwrap();
+        assert_eq!(
+            project.drawing.entities[0].geometry,
+            crate::tool::line_geometry((0.0, 0.0), (10.0, 0.0))
+        );
     }
 
     #[test]
