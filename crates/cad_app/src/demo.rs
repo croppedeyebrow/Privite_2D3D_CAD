@@ -1,6 +1,5 @@
-//! A hardcoded starter drawing so the canvas has something to render before
-//! Phase 8d wires up "new project" / "open project". Not a real feature —
-//! replaced once file loading exists.
+//! A sample drawing used by tests. The application starts from an empty
+//! document; this seed is not loaded at startup.
 
 use cad_core::{
     AngleRad, Arc, Circle, Dimension, DimensionId, DimensionKind, Entity, EntityGeometry, EntityId,

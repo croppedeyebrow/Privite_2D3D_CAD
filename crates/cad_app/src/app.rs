@@ -3,6 +3,8 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use cad_command::{CommandHistory, DrawingCommand};
 use cad_core::{
@@ -12,7 +14,7 @@ use cad_core::{
 use cad_render::RenderPrimitive;
 
 use crate::camera::Camera;
-use crate::demo::seed_demo_project;
+use crate::session::{self, DocumentSession};
 use crate::tool::{self, DrawState, Tool};
 
 const PICK_TOLERANCE_PX: f32 = 8.0;
@@ -35,11 +37,11 @@ struct PropertyEdit {
 /// 워크벤치 화면별 계약 table): menu, tool bar, left (layers), center
 /// (canvas), right (validation + properties), bottom (status).
 /// Drawing, multi-selection (click, shift-click, box select), grouping,
-/// movement, deletion, undo/redo, and property/layer editing all work.
-/// Still missing: file open/save from the GUI, and the dimension tool
-/// (its placement rules are not settled yet — see Phase 5·6 notes).
+/// movement, deletion, undo/redo, property/layer editing, and the file
+/// menu (new, open, save, autosave) all work. The dimension tool is still
+/// disabled; its placement rules are ADR-009 and land in D3.
 pub struct CadApp {
-    project: Project,
+    session: DocumentSession,
     camera: Camera,
     history: CommandHistory,
     tool: Tool,
@@ -53,28 +55,60 @@ pub struct CadApp {
     next_entity_id: u64,
     next_group_id: u64,
     status_message: Option<String>,
+    /// Set when New or Open would discard unsaved edits.
+    pending_discard: Option<DiscardAction>,
+}
+
+#[derive(Clone, Copy)]
+enum DiscardAction {
+    NewDocument,
+    OpenDocument,
+}
+
+#[derive(Clone, Copy)]
+enum DiscardChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+fn next_ids(project: &Project) -> (u64, u64) {
+    let next_entity_id = project
+        .drawing
+        .entities
+        .iter()
+        .map(|entity| entity.id.value())
+        .max()
+        .map_or(1, |max| max + 1);
+    let next_group_id = project
+        .drawing
+        .groups
+        .iter()
+        .map(|group| group.id.value())
+        .max()
+        .map_or(1, |max| max + 1);
+    (next_entity_id, next_group_id)
+}
+
+fn pick_open_path() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("프로젝트 열기")
+        .add_filter("CAD Studio 프로젝트", &["cadproj"])
+        .pick_file()
+}
+
+fn pick_save_path() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("프로젝트 저장")
+        .add_filter("CAD Studio 프로젝트", &["cadproj"])
+        .set_file_name("drawing.cadproj")
+        .save_file()
 }
 
 impl Default for CadApp {
     fn default() -> Self {
-        let project = seed_demo_project();
-        let next_entity_id = project
-            .drawing
-            .entities
-            .iter()
-            .map(|e| e.id.value())
-            .max()
-            .map_or(1, |max| max + 1);
-        let next_group_id = project
-            .drawing
-            .groups
-            .iter()
-            .map(|g| g.id.value())
-            .max()
-            .map_or(1, |max| max + 1);
-
         Self {
-            project,
+            session: DocumentSession::blank(),
             camera: Camera::default(),
             history: CommandHistory::default(),
             tool: Tool::Select,
@@ -82,15 +116,21 @@ impl Default for CadApp {
             selection: HashSet::new(),
             property_edit: None,
             current_layer: DEFAULT_LAYER_ID,
-            next_entity_id,
-            next_group_id,
+            next_entity_id: 1,
+            next_group_id: 1,
             status_message: None,
+            pending_discard: None,
         }
     }
 }
 
 impl eframe::App for CadApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.autosave_if_due();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
+        if self.session.is_dirty() && self.session.path.is_some() {
+            ctx.request_repaint_after(session::AUTOSAVE_INTERVAL);
+        }
         self.handle_shortcuts(ctx);
         self.menu_bar(ctx);
         self.tool_bar(ctx);
@@ -98,20 +138,38 @@ impl eframe::App for CadApp {
         self.right_panel(ctx);
         let status = self.canvas(ctx);
         self.status_bar(ctx, &status);
+        self.discard_dialog(ctx);
     }
 }
 
 impl CadApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let (undo_pressed, redo_pressed, escape_pressed, delete_pressed) = ctx.input(|i| {
-            let undo = i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift;
-            let redo = (i.key_pressed(egui::Key::Y) && i.modifiers.command)
-                || (i.key_pressed(egui::Key::Z) && i.modifiers.command && i.modifiers.shift);
+        if self.pending_discard.is_some() || ctx.wants_keyboard_input() {
+            return;
+        }
+        let (
+            undo_pressed,
+            redo_pressed,
+            escape_pressed,
+            delete_pressed,
+            new_pressed,
+            open_pressed,
+            save_pressed,
+            save_as_pressed,
+        ) = ctx.input(|i| {
+            let command = i.modifiers.command;
+            let undo = i.key_pressed(egui::Key::Z) && command && !i.modifiers.shift;
+            let redo = (i.key_pressed(egui::Key::Y) && command)
+                || (i.key_pressed(egui::Key::Z) && command && i.modifiers.shift);
             (
                 undo,
                 redo,
                 i.key_pressed(egui::Key::Escape),
                 i.key_pressed(egui::Key::Delete),
+                i.key_pressed(egui::Key::N) && command,
+                i.key_pressed(egui::Key::O) && command,
+                i.key_pressed(egui::Key::S) && command && !i.modifiers.shift,
+                i.key_pressed(egui::Key::S) && command && i.modifiers.shift,
             )
         });
         if undo_pressed {
@@ -125,6 +183,18 @@ impl CadApp {
         }
         if delete_pressed {
             self.delete_selection();
+        }
+        if new_pressed {
+            self.request_new_document();
+        }
+        if open_pressed {
+            self.request_open_document();
+        }
+        if save_pressed {
+            self.save_current();
+        }
+        if save_as_pressed {
+            self.save_as();
         }
     }
 
@@ -146,17 +216,20 @@ impl CadApp {
             && self
                 .selection
                 .iter()
-                .all(|id| self.project.drawing.group_containing(*id).is_none())
+                .all(|id| self.session.project.drawing.group_containing(*id).is_none())
     }
 
     /// The group the entire selection belongs to, if every selected entity
     /// shares the same one. `None` if the selection is empty, ungrouped, or
     /// spans more than one group.
     fn selection_group_id(&self) -> Option<GroupId> {
-        let mut ids = self
-            .selection
-            .iter()
-            .map(|id| self.project.drawing.group_containing(*id).map(|g| g.id));
+        let mut ids = self.selection.iter().map(|id| {
+            self.session
+                .project
+                .drawing
+                .group_containing(*id)
+                .map(|g| g.id)
+        });
         let first = ids.next()?;
         if ids.all(|next| next == first) {
             first
@@ -186,23 +259,193 @@ impl CadApp {
     }
 
     fn execute(&mut self, command: DrawingCommand) {
-        match self.history.execute(&mut self.project, command) {
-            Ok(()) => self.status_message = None,
+        match self.history.execute(&mut self.session.project, command) {
+            Ok(()) => {
+                self.session.mark_dirty();
+                self.status_message = None;
+            }
             Err(err) => self.status_message = Some(err.to_string()),
         }
     }
 
     fn undo(&mut self) {
-        match self.history.undo(&mut self.project) {
-            Ok(_) => self.status_message = None,
+        match self.history.undo(&mut self.session.project) {
+            Ok(true) => {
+                self.session.mark_dirty();
+                self.status_message = None;
+            }
+            Ok(false) => {}
             Err(err) => self.status_message = Some(err.to_string()),
         }
     }
 
     fn redo(&mut self) {
-        match self.history.redo(&mut self.project) {
-            Ok(_) => self.status_message = None,
+        match self.history.redo(&mut self.session.project) {
+            Ok(true) => {
+                self.session.mark_dirty();
+                self.status_message = None;
+            }
+            Ok(false) => {}
             Err(err) => self.status_message = Some(err.to_string()),
+        }
+    }
+
+    fn window_title(&self) -> String {
+        let name = self
+            .session
+            .path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("제목 없음");
+        let marker = if self.session.is_dirty() { "*" } else { "" };
+        format!("CAD Studio — {name}{marker}")
+    }
+
+    fn autosave_if_due(&mut self) {
+        match self.session.autosave_if_due(Instant::now()) {
+            Ok(true) => {
+                if self
+                    .status_message
+                    .as_deref()
+                    .is_some_and(|message| message.starts_with("자동저장 실패"))
+                {
+                    self.status_message = None;
+                }
+            }
+            Ok(false) => {}
+            Err(err) => self.status_message = Some(format!("자동저장 실패: {err}")),
+        }
+    }
+
+    fn request_new_document(&mut self) {
+        if self.session.is_dirty() {
+            self.pending_discard = Some(DiscardAction::NewDocument);
+        } else {
+            self.install_session(DocumentSession::blank());
+        }
+    }
+
+    fn request_open_document(&mut self) {
+        if self.session.is_dirty() {
+            self.pending_discard = Some(DiscardAction::OpenDocument);
+        } else {
+            self.open_from_dialog();
+        }
+    }
+
+    fn install_session(&mut self, session: DocumentSession) {
+        let (next_entity_id, next_group_id) = next_ids(&session.project);
+        self.session = session;
+        self.history = CommandHistory::default();
+        self.tool = Tool::Select;
+        self.draw_state = DrawState::Idle;
+        self.selection.clear();
+        self.property_edit = None;
+        self.camera = Camera::default();
+        self.current_layer = DEFAULT_LAYER_ID;
+        self.next_entity_id = next_entity_id;
+        self.next_group_id = next_group_id;
+        self.status_message = None;
+    }
+
+    /// Saves to the current path, or asks for a path when the document is new.
+    /// Returns whether the file on disk now matches the drawing.
+    fn save_current(&mut self) -> bool {
+        if self.session.path.is_none() {
+            return self.save_as();
+        }
+        match self.session.save() {
+            Ok(()) => {
+                self.status_message = None;
+                true
+            }
+            Err(err) => {
+                self.status_message = Some(format!("저장 실패: {err}"));
+                false
+            }
+        }
+    }
+
+    fn save_as(&mut self) -> bool {
+        let Some(path) = pick_save_path() else {
+            return false;
+        };
+        let path = session::ensure_cadproj(path);
+        match self.session.save_to(&path) {
+            Ok(()) => {
+                self.status_message = None;
+                true
+            }
+            Err(err) => {
+                self.status_message = Some(format!("저장 실패: {err}"));
+                false
+            }
+        }
+    }
+
+    fn open_from_dialog(&mut self) {
+        let Some(path) = pick_open_path() else {
+            return;
+        };
+        self.open_path(&path);
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        match DocumentSession::open(path) {
+            Ok(session) => self.install_session(session),
+            Err(err) => self.status_message = Some(format!("열기 실패: {err}")),
+        }
+    }
+
+    fn finish_discard(&mut self) {
+        let Some(action) = self.pending_discard.take() else {
+            return;
+        };
+        match action {
+            DiscardAction::NewDocument => self.install_session(DocumentSession::blank()),
+            DiscardAction::OpenDocument => self.open_from_dialog(),
+        }
+    }
+
+    fn discard_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending_discard.is_none() {
+            return;
+        }
+        let mut open = true;
+        let mut decision = None;
+        egui::Window::new("저장하지 않은 변경")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("이 도면의 변경 내용이 저장되지 않았습니다.");
+                ui.horizontal(|ui| {
+                    if ui.button("저장").clicked() {
+                        decision = Some(DiscardChoice::Save);
+                    }
+                    if ui.button("저장하지 않음").clicked() {
+                        decision = Some(DiscardChoice::Discard);
+                    }
+                    if ui.button("취소").clicked() {
+                        decision = Some(DiscardChoice::Cancel);
+                    }
+                });
+            });
+        if !open {
+            self.pending_discard = None;
+            return;
+        }
+        match decision {
+            Some(DiscardChoice::Save) => {
+                if self.save_current() {
+                    self.finish_discard();
+                }
+            }
+            Some(DiscardChoice::Discard) => self.finish_discard(),
+            Some(DiscardChoice::Cancel) => self.pending_discard = None,
+            None => {}
         }
     }
 
@@ -233,9 +476,22 @@ impl CadApp {
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("파일", |ui| {
-                    ui.weak("새 프로젝트 (Phase 8d 예정)");
-                    ui.weak("열기 (Phase 8d 예정)");
-                    ui.weak("저장 (Phase 8d 예정)");
+                    if ui.button("새 프로젝트").clicked() {
+                        self.request_new_document();
+                        ui.close_menu();
+                    }
+                    if ui.button("열기").clicked() {
+                        self.request_open_document();
+                        ui.close_menu();
+                    }
+                    if ui.button("저장").clicked() {
+                        self.save_current();
+                        ui.close_menu();
+                    }
+                    if ui.button("다른 이름으로 저장").clicked() {
+                        self.save_as();
+                        ui.close_menu();
+                    }
                 });
                 ui.menu_button("편집", |ui| {
                     if ui
@@ -317,7 +573,7 @@ impl CadApp {
     }
 
     fn left_panel(&mut self, ctx: &egui::Context) {
-        let layers = self.project.drawing.layers.clone();
+        let layers = self.session.project.drawing.layers.clone();
         let current_layer = self.current_layer;
         let mut visibility_toggle: Option<(LayerId, bool)> = None;
         let mut lock_toggle: Option<(LayerId, bool)> = None;
@@ -390,6 +646,7 @@ impl CadApp {
         }
 
         self.property_edit = self
+            .session
             .project
             .drawing
             .entities
@@ -405,10 +662,11 @@ impl CadApp {
     fn right_panel(&mut self, ctx: &egui::Context) {
         self.sync_property_edit();
 
-        let report = self.project.drawing.validate();
+        let report = self.session.project.drawing.validate();
         let status_message = self.status_message.clone();
         let selected = self.single_selection().and_then(|id| {
-            self.project
+            self.session
+                .project
                 .drawing
                 .entities
                 .iter()
@@ -500,8 +758,8 @@ impl CadApp {
             let hover_world = response
                 .hover_pos()
                 .map(|p| self.camera.screen_to_world(center, (p.x, p.y)));
-            let snapped_hover =
-                hover_world.map(|w| tool::snap_point(&self.project.drawing, w, tolerance_mm));
+            let snapped_hover = hover_world
+                .map(|w| tool::snap_point(&self.session.project.drawing, w, tolerance_mm));
 
             status = self.status_line(snapped_hover);
 
@@ -514,7 +772,7 @@ impl CadApp {
 
             let default_stroke = egui::Stroke::new(1.5, egui::Color32::from_gray(220));
             let dimension_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 170, 255));
-            let primitives = cad_render::build_render_model(&self.project);
+            let primitives = cad_render::build_render_model(&self.session.project);
             for primitive in &primitives {
                 let stroke = if matches!(primitive, RenderPrimitive::Dimension { .. }) {
                     dimension_stroke
@@ -594,7 +852,7 @@ impl CadApp {
         if response.drag_started() {
             if let Some(pointer) = response.interact_pointer_pos() {
                 let world = self.camera.screen_to_world(center, (pointer.x, pointer.y));
-                match tool::hit_test(&self.project.drawing, world, tolerance_mm) {
+                match tool::hit_test(&self.session.project.drawing, world, tolerance_mm) {
                     // Pressing on an entity drags the whole selection it
                     // belongs to, so a multi-selection moves together.
                     Some(id) => {
@@ -637,7 +895,8 @@ impl CadApp {
                 DrawState::BoxSelect { anchor } => {
                     if let Some(pointer) = response.interact_pointer_pos() {
                         let world = self.camera.screen_to_world(center, (pointer.x, pointer.y));
-                        let picked = tool::entities_in_box(&self.project.drawing, anchor, world);
+                        let picked =
+                            tool::entities_in_box(&self.session.project.drawing, anchor, world);
                         if !additive {
                             self.selection.clear();
                         }
@@ -645,7 +904,7 @@ impl CadApp {
                         // matching what clicking one member does.
                         for id in picked {
                             self.selection
-                                .extend(tool::expand_group(&self.project.drawing, id));
+                                .extend(tool::expand_group(&self.session.project.drawing, id));
                         }
                     }
                 }
@@ -656,7 +915,7 @@ impl CadApp {
         } else if response.clicked() {
             if let Some(pointer) = response.interact_pointer_pos() {
                 let world = self.camera.screen_to_world(center, (pointer.x, pointer.y));
-                match tool::hit_test(&self.project.drawing, world, tolerance_mm) {
+                match tool::hit_test(&self.session.project.drawing, world, tolerance_mm) {
                     Some(id) => self.apply_pick(id, additive),
                     None if !additive => self.selection.clear(),
                     None => {}
@@ -670,7 +929,7 @@ impl CadApp {
     /// pick replaces the selection; with it, an already-selected group is
     /// removed and an unselected one is added (shift-click toggles).
     fn apply_pick(&mut self, id: EntityId, additive: bool) {
-        let picked = tool::expand_group(&self.project.drawing, id);
+        let picked = tool::expand_group(&self.session.project.drawing, id);
         if !additive {
             // Re-picking inside the current selection keeps it intact, so
             // dragging a multi-selection doesn't collapse it to one entity.
@@ -699,7 +958,7 @@ impl CadApp {
             return;
         };
         let world = self.camera.screen_to_world(center, (pointer.x, pointer.y));
-        let point = tool::snap_point(&self.project.drawing, world, tolerance_mm);
+        let point = tool::snap_point(&self.session.project.drawing, world, tolerance_mm);
 
         match (self.tool, self.draw_state.clone()) {
             (Tool::Line, DrawState::Idle) => self.draw_state = DrawState::LineStart(point),
@@ -755,7 +1014,7 @@ impl CadApp {
             _ => None,
         };
 
-        for entity in &self.project.drawing.entities {
+        for entity in &self.session.project.drawing.entities {
             if !self.selection.contains(&entity.id) {
                 continue;
             }
@@ -846,10 +1105,15 @@ impl CadApp {
             ui.horizontal(|ui| {
                 ui.label(status);
                 ui.separator();
+                ui.label(self.session.save_label());
+                if let Some(path) = &self.session.path {
+                    ui.label(path.display().to_string());
+                }
+                ui.separator();
                 ui.label(format!(
                     "entities: {}   dimensions: {}",
-                    self.project.drawing.entities.len(),
-                    self.project.drawing.dimensions.len()
+                    self.session.project.drawing.entities.len(),
+                    self.session.project.drawing.dimensions.len()
                 ));
             });
         });
@@ -1118,12 +1382,21 @@ mod tests {
                 member_ids: vec![EntityId::new(1), EntityId::new(2)],
             })
             .unwrap();
-        app.project = project;
+        app.session.project = project;
         app
     }
 
     fn ids(values: &[u64]) -> HashSet<EntityId> {
         values.iter().copied().map(EntityId::new).collect()
+    }
+
+    #[test]
+    fn app_starts_from_a_blank_document() {
+        let app = CadApp::default();
+        assert!(app.session.project.drawing.entities.is_empty());
+        assert!(app.session.path.is_none());
+        assert!(!app.session.is_dirty());
+        assert_eq!(app.session.save_label(), "새 문서");
     }
 
     #[test]
@@ -1180,7 +1453,7 @@ mod tests {
         app.selection = ids(&[1, 2]);
         app.delete_selection();
         assert!(app.selection.is_empty());
-        assert_eq!(app.project.drawing.entities.len(), 1);
-        assert_eq!(app.project.drawing.entities[0].id, EntityId::new(3));
+        assert_eq!(app.session.project.drawing.entities.len(), 1);
+        assert_eq!(app.session.project.drawing.entities[0].id, EntityId::new(3));
     }
 }

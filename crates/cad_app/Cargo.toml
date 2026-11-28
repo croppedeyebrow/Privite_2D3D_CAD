@@ -9,8 +9,10 @@ cad_core = { path = "../cad_core" }
 cad_geometry = { path = "../cad_geometry" }
 cad_command = { path = "../cad_command" }
 cad_render = { path = "../cad_render" }
+cad_io = { path = "../cad_io" }
 egui = { workspace = true }
 eframe = { workspace = true }
+rfd = "0.15"
 
 [lints]
 workspace = true

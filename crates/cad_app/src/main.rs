@@ -2,7 +2,9 @@
 
 mod app;
 mod camera;
+#[cfg(test)]
 mod demo;
+mod session;
 mod tool;
 
 use app::CadApp;
