@@ -6,18 +6,21 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cad_command::{apply_named, CommandError, CommandHistory, DrawingCommand, NamedCommand};
-use cad_core::{
-    AngleRad, Entity, EntityGeometry, EntityId, Group, GroupId, LayerId, LengthMm, Point2, Project,
-    DEFAULT_LAYER_ID,
+use cad_command::{
+    apply_named, drawing_report, CommandError, CommandHistory, DrawingCommand, NamedCommand,
 };
-use cad_render::RenderPrimitive;
+use cad_core::{
+    AngleRad, Dimension, DimensionId, DimensionTolerance, Entity, EntityGeometry, EntityId, Group,
+    GroupId, LayerId, LengthMm, Point2, Project, ValidationSeverity, DEFAULT_LAYER_ID,
+};
+use cad_render::{dimension_layout, RenderPrimitive, TEXT_HEIGHT};
 
 use crate::camera::Camera;
 use crate::session::{self, DocumentSession};
 use crate::tool::{self, DrawState, Tool};
 
 const PICK_TOLERANCE_PX: f32 = 8.0;
+const DEFAULT_DIMENSION_OFFSET_MM: f64 = 10.0;
 
 /// A working copy of the selected entity's geometry, edited by the
 /// property panel's fields. Kept separate from `Project` so a multi-frame
@@ -36,10 +39,9 @@ struct PropertyEdit {
 /// Drafting workbench's panels (Layers / Properties / Validation, per the
 /// 워크벤치 화면별 계약 table): menu, tool bar, left (layers), center
 /// (canvas), right (validation + properties), bottom (status).
-/// Drawing, multi-selection (click, shift-click, box select), grouping,
-/// movement, deletion, undo/redo, property/layer editing, and the file
-/// menu (new, open, save, autosave) all work. The dimension tool is still
-/// disabled; its placement rules are ADR-009 and land in D3.
+/// Drawing, multi-selection, grouping, movement, deletion, undo/redo,
+/// property and layer editing, the file menu, and horizontal, vertical,
+/// and aligned dimensions.
 pub struct CadApp {
     session: DocumentSession,
     camera: Camera,
@@ -53,6 +55,7 @@ pub struct CadApp {
     property_edit: Option<PropertyEdit>,
     current_layer: LayerId,
     next_entity_id: u64,
+    next_dimension_id: u64,
     next_group_id: u64,
     status_message: Option<String>,
     /// Set when New or Open would discard unsaved edits.
@@ -72,12 +75,19 @@ enum DiscardChoice {
     Cancel,
 }
 
-fn next_ids(project: &Project) -> (u64, u64) {
+fn next_ids(project: &Project) -> (u64, u64, u64) {
     let next_entity_id = project
         .drawing
         .entities
         .iter()
         .map(|entity| entity.id.value())
+        .max()
+        .map_or(1, |max| max + 1);
+    let next_dimension_id = project
+        .drawing
+        .dimensions
+        .iter()
+        .map(|dimension| dimension.id.value())
         .max()
         .map_or(1, |max| max + 1);
     let next_group_id = project
@@ -87,7 +97,17 @@ fn next_ids(project: &Project) -> (u64, u64) {
         .map(|group| group.id.value())
         .max()
         .map_or(1, |max| max + 1);
-    (next_entity_id, next_group_id)
+    (next_entity_id, next_dimension_id, next_group_id)
+}
+
+fn migration_notice(count: u32) -> Option<String> {
+    if count == 0 {
+        None
+    } else {
+        Some(format!(
+            "스키마 1 치수 {count}개를 수평 또는 수직으로 읽었습니다. 저장하면 스키마 2로 기록됩니다."
+        ))
+    }
 }
 
 fn pick_open_path() -> Option<PathBuf> {
@@ -117,6 +137,7 @@ impl Default for CadApp {
             property_edit: None,
             current_layer: DEFAULT_LAYER_ID,
             next_entity_id: 1,
+            next_dimension_id: 1,
             next_group_id: 1,
             status_message: None,
             pending_discard: None,
@@ -339,7 +360,8 @@ impl CadApp {
     }
 
     fn install_session(&mut self, session: DocumentSession) {
-        let (next_entity_id, next_group_id) = next_ids(&session.project);
+        let (next_entity_id, next_dimension_id, next_group_id) = next_ids(&session.project);
+        let notice = migration_notice(session.migrated_linear_dimensions());
         self.session = session;
         self.history = CommandHistory::default();
         self.tool = Tool::Select;
@@ -349,8 +371,9 @@ impl CadApp {
         self.camera = Camera::default();
         self.current_layer = DEFAULT_LAYER_ID;
         self.next_entity_id = next_entity_id;
+        self.next_dimension_id = next_dimension_id;
         self.next_group_id = next_group_id;
-        self.status_message = None;
+        self.status_message = notice;
     }
 
     /// Saves to the current path, or asks for a path when the document is new.
@@ -466,6 +489,12 @@ impl CadApp {
         id
     }
 
+    fn alloc_dimension_id(&mut self) -> DimensionId {
+        let id = DimensionId::new(self.next_dimension_id);
+        self.next_dimension_id += 1;
+        id
+    }
+
     fn add_entity(&mut self, geometry: EntityGeometry) {
         let id = self.alloc_entity_id();
         let entity = Entity {
@@ -540,7 +569,15 @@ impl CadApp {
                         self.set_tool(tool);
                     }
                 }
-                ui.add_enabled(false, egui::Button::new("치수")); // Phase 8d
+                ui.separator();
+                for tool in Tool::DIMENSION_TOOLS {
+                    if ui
+                        .selectable_label(self.tool == tool, tool.label())
+                        .clicked()
+                    {
+                        self.set_tool(tool);
+                    }
+                }
 
                 ui.separator();
                 if ui
@@ -666,7 +703,7 @@ impl CadApp {
     fn right_panel(&mut self, ctx: &egui::Context) {
         self.sync_property_edit();
 
-        let report = self.session.project.drawing.validate();
+        let report = drawing_report(&self.session.project.drawing);
         let status_message = self.status_message.clone();
         let selected = self.single_selection().and_then(|id| {
             self.session
@@ -690,7 +727,11 @@ impl CadApp {
                     ui.colored_label(egui::Color32::LIGHT_GREEN, "문제 없음");
                 } else {
                     for issue in &report.issues {
-                        ui.colored_label(egui::Color32::LIGHT_RED, &issue.message);
+                        let color = match issue.severity {
+                            ValidationSeverity::Error => egui::Color32::LIGHT_RED,
+                            ValidationSeverity::Warning => egui::Color32::from_rgb(255, 196, 64),
+                        };
+                        ui.colored_label(color, &issue.message);
                         ui.weak(&issue.suggestion);
                     }
                 }
@@ -1023,6 +1064,25 @@ impl CadApp {
                     content: String::new(),
                 };
             }
+            (tool, DrawState::Idle) => {
+                let Some(kind) = tool.dimension_kind() else {
+                    return;
+                };
+                self.draw_state = DrawState::DimensionStart { kind, start: point };
+            }
+            (_, DrawState::DimensionStart { kind, start }) => {
+                self.draw_state = DrawState::Idle;
+                let id = self.alloc_dimension_id();
+                self.execute(DrawingCommand::AddDimension(Dimension {
+                    id,
+                    kind,
+                    start: Point2::new(start.0, start.1),
+                    end: Point2::new(point.0, point.1),
+                    offset: LengthMm(DEFAULT_DIMENSION_OFFSET_MM),
+                    tolerance: DimensionTolerance::None,
+                    layer_id: self.current_layer,
+                }));
+            }
             _ => {}
         }
     }
@@ -1287,6 +1347,22 @@ fn draw_tool_preview(
         }
         DrawState::ArcCenter(arc_center) => Some(tool::line_geometry(*arc_center, hover)),
         DrawState::ArcStart { center: c, start } => Some(tool::arc_geometry(*c, *start, hover)),
+        DrawState::DimensionStart { kind, start } => {
+            draw_dimension_layout(
+                painter,
+                camera,
+                center,
+                &dimension_layout(
+                    *kind,
+                    *start,
+                    hover,
+                    DEFAULT_DIMENSION_OFFSET_MM,
+                    &DimensionTolerance::None,
+                ),
+                preview_stroke,
+            );
+            None
+        }
         _ => None,
     };
 
@@ -1300,6 +1376,75 @@ fn draw_tool_preview(
             preview_stroke,
         );
     }
+}
+
+fn draw_dimension_layout(
+    painter: &egui::Painter,
+    camera: &Camera,
+    center: (f32, f32),
+    layout: &cad_render::DimensionLayout,
+    stroke: egui::Stroke,
+) {
+    let to_screen = |point: (f64, f64)| {
+        let (x, y) = camera.world_to_screen(center, point);
+        egui::pos2(x, y)
+    };
+    let (line_start, line_end) = layout.dimension_line;
+    painter.line_segment([to_screen(line_start), to_screen(line_end)], stroke);
+    for (start, end) in &layout.extension_lines {
+        painter.line_segment([to_screen(*start), to_screen(*end)], stroke);
+    }
+    for arrow in &layout.arrows {
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                to_screen(arrow.tip),
+                to_screen(arrow.base_a),
+                to_screen(arrow.base_b),
+            ],
+            stroke.color,
+            egui::Stroke::NONE,
+        ));
+    }
+    draw_dimension_label(painter, camera, center, layout, stroke.color);
+}
+
+fn draw_dimension_label(
+    painter: &egui::Painter,
+    camera: &Camera,
+    center: (f32, f32),
+    layout: &cad_render::DimensionLayout,
+    color: egui::Color32,
+) {
+    let (x, y) = camera.world_to_screen(center, layout.label_pos);
+    let screen = egui::pos2(x, y);
+    let font_size = (TEXT_HEIGHT as f32) * camera.zoom.max(0.05);
+    let font = egui::FontId::proportional(font_size.max(4.0));
+    if layout.label_angle.abs() < 1.0e-6 {
+        let align = match layout.label_anchor {
+            cad_render::LabelAnchor::BottomCenter => egui::Align2::CENTER_BOTTOM,
+            cad_render::LabelAnchor::BottomLeft => egui::Align2::LEFT_BOTTOM,
+        };
+        painter.text(screen, align, &layout.label, font, color);
+        return;
+    }
+
+    let galley = painter.layout_no_wrap(layout.label.clone(), font, color);
+    let anchor = match layout.label_anchor {
+        cad_render::LabelAnchor::BottomCenter => {
+            egui::vec2(galley.rect.width() * 0.5, galley.rect.height())
+        }
+        cad_render::LabelAnchor::BottomLeft => egui::vec2(0.0, galley.rect.height()),
+    };
+    let angle = -(layout.label_angle as f32);
+    let (sin, cos) = angle.sin_cos();
+    let rotated = egui::vec2(
+        anchor.x.mul_add(cos, -(anchor.y * sin)),
+        anchor.x.mul_add(sin, anchor.y * cos),
+    );
+    let pos = screen - rotated;
+    let mut text = egui::epaint::TextShape::new(pos, galley, color);
+    text.angle = angle;
+    painter.add(egui::Shape::Text(text));
 }
 
 fn draw_primitive(
@@ -1316,8 +1461,18 @@ fn draw_primitive(
     };
 
     match primitive {
-        RenderPrimitive::Line { start, end } | RenderPrimitive::Dimension { start, end, .. } => {
+        RenderPrimitive::Line { start, end } => {
             painter.line_segment([to_screen(*start), to_screen(*end)], stroke);
+        }
+        RenderPrimitive::Dimension {
+            kind,
+            start,
+            end,
+            offset,
+            tolerance,
+        } => {
+            let layout = dimension_layout(*kind, *start, *end, *offset, tolerance);
+            draw_dimension_layout(painter, camera, center, &layout, stroke);
         }
         RenderPrimitive::Polyline { points, closed } => {
             let screen_points: Vec<egui::Pos2> = points.iter().map(|p| to_screen(*p)).collect();

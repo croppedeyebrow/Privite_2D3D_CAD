@@ -18,6 +18,8 @@ pub struct DocumentSession {
     pub project: Project,
     pub path: Option<PathBuf>,
     dirty: bool,
+    /// v1 `linear` dimensions promoted while opening. Cleared after a successful save.
+    migrated_linear_dimensions: u32,
     /// True after an autosave of the current edits, until the next edit or save.
     autosaved: bool,
     last_autosave_attempt: Option<Instant>,
@@ -31,6 +33,7 @@ impl DocumentSession {
             project: Project::default(),
             path: None,
             dirty: false,
+            migrated_linear_dimensions: 0,
             autosaved: false,
             last_autosave_attempt: None,
         }
@@ -43,14 +46,22 @@ impl DocumentSession {
     /// Returns the [`cad_io`] error when the file cannot be read or validated.
     /// The caller keeps its previous session in that case.
     pub fn open(path: &Path) -> Result<Self, IoError> {
-        let project = cad_io::load_project(path)?;
+        let loaded = cad_io::load_project_with_report(path)?;
+        let migrated = loaded.migrated_linear_dimensions;
         Ok(Self {
-            project,
+            project: loaded.project,
             path: Some(path.to_path_buf()),
-            dirty: false,
+            dirty: migrated > 0,
+            migrated_linear_dimensions: migrated,
             autosaved: false,
             last_autosave_attempt: None,
         })
+    }
+
+    /// How many schema v1 linear dimensions were promoted on open.
+    #[must_use]
+    pub fn migrated_linear_dimensions(&self) -> u32 {
+        self.migrated_linear_dimensions
     }
 
     #[must_use]
@@ -103,6 +114,7 @@ impl DocumentSession {
         cad_io::save_project(&self.project, path)?;
         self.path = Some(path.to_path_buf());
         self.dirty = false;
+        self.migrated_linear_dimensions = 0;
         self.autosaved = false;
         Ok(())
     }

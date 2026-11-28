@@ -403,8 +403,10 @@ fn inverse(
 
 /// Combines `cad_core`'s structural validation (dangling layer references)
 /// with `cad_geometry`'s per-shape validation (zero-length lines, non-
-/// positive radii, ...) into a single report.
-fn validate_drawing(drawing: &Drawing) -> Result<(), ValidationReport> {
+/// positive radii, ...) into a single report. Limit dimensions that do not
+/// contain the measured length are warnings.
+#[must_use]
+pub fn drawing_report(drawing: &Drawing) -> ValidationReport {
     let mut report = drawing.validate();
 
     for entity in &drawing.entities {
@@ -427,6 +429,32 @@ fn validate_drawing(drawing: &Drawing) -> Result<(), ValidationReport> {
         }
     }
 
+    for dimension in &drawing.dimensions {
+        let layout = cad_render::dimension_layout(
+            dimension.kind,
+            (dimension.start.x.0, dimension.start.y.0),
+            (dimension.end.x.0, dimension.end.y.0),
+            dimension.offset.0,
+            &dimension.tolerance,
+        );
+        if layout.limit_outside {
+            report.issues.push(ValidationIssue {
+                severity: ValidationSeverity::Warning,
+                target: ValidationTarget::Dimension(dimension.id),
+                message: format!(
+                    "limit tolerance does not contain the measured length ({})",
+                    layout.label
+                ),
+                suggestion: "Change the limit or the dimension points.".to_owned(),
+            });
+        }
+    }
+
+    report
+}
+
+fn validate_drawing(drawing: &Drawing) -> Result<(), ValidationReport> {
+    let report = drawing_report(drawing);
     if report.has_errors() {
         Err(report)
     } else {
@@ -833,10 +861,11 @@ mod tests {
         let mut history = CommandHistory::default();
         let dim = Dimension {
             id: DimensionId::new(1),
-            kind: cad_core::DimensionKind::Linear,
+            kind: cad_core::DimensionKind::Horizontal,
             start: Point2::new(0.0, 0.0),
             end: Point2::new(100.0, 0.0),
             offset: LengthMm(10.0),
+            tolerance: cad_core::DimensionTolerance::None,
             layer_id: DEFAULT_LAYER_ID,
         };
 
@@ -852,6 +881,30 @@ mod tests {
 
         assert!(history.undo(&mut project).unwrap());
         assert_eq!(project.drawing.dimensions.len(), 1);
+    }
+
+    #[test]
+    fn limit_outside_the_measurement_is_a_warning() {
+        let mut project = Project::default();
+        project
+            .drawing
+            .add_dimension(Dimension {
+                id: DimensionId::new(1),
+                kind: cad_core::DimensionKind::Horizontal,
+                start: Point2::new(0.0, 0.0),
+                end: Point2::new(100.0, 0.0),
+                offset: LengthMm(10.0),
+                tolerance: cad_core::DimensionTolerance::Limit {
+                    min: LengthMm(10.0),
+                    max: LengthMm(20.0),
+                },
+                layer_id: DEFAULT_LAYER_ID,
+            })
+            .unwrap();
+        let report = drawing_report(&project.drawing);
+        assert!(!report.has_errors());
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].severity, ValidationSeverity::Warning);
     }
 
     #[test]

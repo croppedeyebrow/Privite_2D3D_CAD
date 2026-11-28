@@ -593,6 +593,7 @@ version = "0.1.0"
 dependencies = [
  "cad_core",
  "cad_geometry",
+ "cad_render",
 ]
 
 [[package]]
@@ -625,6 +626,8 @@ name = "cad_render"
 version = "0.1.0"
 dependencies = [
  "cad_core",
+ "cad_geometry",
+ "cad_tolerance",
 ]
 
 [[package]]

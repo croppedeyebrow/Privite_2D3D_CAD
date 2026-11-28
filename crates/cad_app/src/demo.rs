@@ -2,8 +2,9 @@
 //! document; this seed is not loaded at startup.
 
 use cad_core::{
-    AngleRad, Arc, Circle, Dimension, DimensionId, DimensionKind, Entity, EntityGeometry, EntityId,
-    Layer, LayerId, LengthMm, Line, Point2, Project, Rectangle, Text, DEFAULT_LAYER_ID,
+    AngleRad, Arc, Circle, Dimension, DimensionId, DimensionKind, DimensionTolerance, Entity,
+    EntityGeometry, EntityId, Layer, LayerId, LengthMm, Line, Point2, Project, Rectangle, Text,
+    DEFAULT_LAYER_ID,
 };
 
 #[must_use]
@@ -96,10 +97,13 @@ pub fn seed_demo_project() -> Project {
         .drawing
         .add_dimension(Dimension {
             id: DimensionId::new(1),
-            kind: DimensionKind::Linear,
+            kind: DimensionKind::Horizontal,
             start: Point2::new(-30.0, 0.0),
             end: Point2::new(30.0, 0.0),
             offset: LengthMm(-15.0),
+            tolerance: DimensionTolerance::Symmetric {
+                plus_minus: LengthMm(0.2),
+            },
             layer_id: annotation_layer,
         })
         .expect("demo dimension id is unique");

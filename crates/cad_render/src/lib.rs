@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 
-use cad_core::{DimensionKind, Drawing, EntityGeometry, LayerId, Project};
+mod dimension;
+
+pub use dimension::{
+    dimension_layout, measured_length, Arrow, DimensionLayout, LabelAnchor, ARROW_LENGTH,
+    ARROW_WIDTH, DECIMALS, EXT_GAP, EXT_OVERSHOOT, TEXT_GAP, TEXT_HEIGHT,
+};
+
+use cad_core::{DimensionKind, DimensionTolerance, Drawing, EntityGeometry, LayerId, Project};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RenderPrimitive {
@@ -32,14 +39,14 @@ pub enum RenderPrimitive {
         content: String,
         height: f64,
     },
-    /// Raw dimension geometry. Laying out the actual dimension line and
-    /// extension lines from `start`/`end`/`offset` is a rendering-backend
-    /// decision left to the UI layer (Phase 8).
+    /// Raw dimension record. Placement of the line, arrows, and label is
+    /// [`dimension_layout`], shared with SVG export.
     Dimension {
         kind: DimensionKind,
         start: (f64, f64),
         end: (f64, f64),
         offset: f64,
+        tolerance: DimensionTolerance,
     },
 }
 
@@ -113,6 +120,7 @@ pub fn build_render_model(project: &Project) -> Vec<RenderPrimitive> {
                 start: (dimension.start.x.0, dimension.start.y.0),
                 end: (dimension.end.x.0, dimension.end.y.0),
                 offset: dimension.offset.0,
+                tolerance: dimension.tolerance.clone(),
             });
         }
     }
@@ -189,10 +197,11 @@ mod tests {
             .drawing
             .add_dimension(Dimension {
                 id: DimensionId::new(1),
-                kind: DimensionKind::Linear,
+                kind: DimensionKind::Horizontal,
                 start: Point2::new(0.0, 0.0),
                 end: Point2::new(100.0, 0.0),
                 offset: LengthMm(10.0),
+                tolerance: DimensionTolerance::None,
                 layer_id: DEFAULT_LAYER_ID,
             })
             .unwrap();
@@ -201,10 +210,11 @@ mod tests {
         assert_eq!(
             primitives,
             vec![RenderPrimitive::Dimension {
-                kind: DimensionKind::Linear,
+                kind: DimensionKind::Horizontal,
                 start: (0.0, 0.0),
                 end: (100.0, 0.0),
                 offset: 10.0,
+                tolerance: DimensionTolerance::None,
             }]
         );
     }
@@ -244,6 +254,7 @@ mod tests {
                 start: Point2::new(0.0, 0.0),
                 end: Point2::new(1.0, 1.0),
                 offset: LengthMm(1.0),
+                tolerance: DimensionTolerance::None,
                 layer_id: hidden_layer,
             })
             .unwrap();
@@ -262,10 +273,11 @@ mod tests {
             .drawing
             .add_dimension(Dimension {
                 id: DimensionId::new(1),
-                kind: DimensionKind::Linear,
+                kind: DimensionKind::Horizontal,
                 start: Point2::new(0.0, 0.0),
                 end: Point2::new(10.0, 0.0),
                 offset: LengthMm(5.0),
+                tolerance: DimensionTolerance::None,
                 layer_id: DEFAULT_LAYER_ID,
             })
             .unwrap();

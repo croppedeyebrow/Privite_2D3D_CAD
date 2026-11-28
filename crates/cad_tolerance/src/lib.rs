@@ -111,6 +111,29 @@ pub fn accumulate(specs: &[ToleranceSpec]) -> CalculationTrace {
     }
 }
 
+/// Builds a [`ToleranceSpec`] from a stored dimension deviation and the
+/// length measured from the geometry. The nominal is not read from the
+/// dimension record.
+#[must_use]
+pub fn spec_for(tolerance: &cad_core::DimensionTolerance, nominal: LengthMm) -> ToleranceSpec {
+    match tolerance {
+        cad_core::DimensionTolerance::None => ToleranceSpec::None,
+        cad_core::DimensionTolerance::Symmetric { plus_minus } => ToleranceSpec::Symmetric {
+            nominal,
+            plus_minus: *plus_minus,
+        },
+        cad_core::DimensionTolerance::Bilateral { upper, lower } => ToleranceSpec::Bilateral {
+            nominal,
+            upper: *upper,
+            lower: *lower,
+        },
+        cad_core::DimensionTolerance::Limit { min, max } => ToleranceSpec::Limit {
+            min: *min,
+            max: *max,
+        },
+    }
+}
+
 /// Rounds a length to `decimals` places for display purposes only. The
 /// caller must not feed the result back into a calculation — internal
 /// calculations always use the full-precision `LengthMm` values in
@@ -134,6 +157,23 @@ pub fn format_range_for_display(range: &ToleranceRange, decimals: usize) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spec_for_keeps_nominal_out_of_a_symmetric_deviation() {
+        let spec = spec_for(
+            &cad_core::DimensionTolerance::Symmetric {
+                plus_minus: LengthMm(0.2),
+            },
+            LengthMm(100.0),
+        );
+        assert_eq!(
+            spec,
+            ToleranceSpec::Symmetric {
+                nominal: LengthMm(100.0),
+                plus_minus: LengthMm(0.2),
+            }
+        );
+    }
 
     #[test]
     fn symmetric_tolerance_is_deterministic() {

@@ -173,13 +173,33 @@ pub const DEFAULT_LAYER_ID: LayerId = LayerId::new(0);
 // Dimension
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DimensionKind {
-    /// Horizontal or vertical linear dimension.
-    Linear,
-    /// Dimension along the true distance between two points.
+    Horizontal,
+    Vertical,
+    /// Along the true distance between the two points.
     Aligned,
+}
+
+/// Deviation stored on a dimension. The nominal length is not stored here;
+/// it is measured from `start` and `end` whenever a label is drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DimensionTolerance {
+    #[default]
+    None,
+    Symmetric {
+        plus_minus: LengthMm,
+    },
+    Bilateral {
+        upper: LengthMm,
+        lower: LengthMm,
+    },
+    Limit {
+        min: LengthMm,
+        max: LengthMm,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,8 +208,11 @@ pub struct Dimension {
     pub kind: DimensionKind,
     pub start: Point2,
     pub end: Point2,
-    /// Perpendicular offset of the dimension line from the measured segment (mm).
+    /// Signed offset in millimetres. Positive is the kind's `n` direction.
     pub offset: LengthMm,
+    /// Missing in files written before schema v2; those loads fill `None`.
+    #[serde(default)]
+    pub tolerance: DimensionTolerance,
     pub layer_id: LayerId,
 }
 
@@ -599,10 +622,11 @@ mod tests {
         let mut drawing = Drawing::default();
         let dim = Dimension {
             id: DimensionId::new(1),
-            kind: DimensionKind::Linear,
+            kind: DimensionKind::Horizontal,
             start: Point2::new(0.0, 0.0),
             end: Point2::new(100.0, 0.0),
             offset: LengthMm(10.0),
+            tolerance: DimensionTolerance::None,
             layer_id: DEFAULT_LAYER_ID,
         };
         drawing.add_dimension(dim).unwrap();
@@ -717,10 +741,11 @@ mod tests {
         drawing
             .add_dimension(Dimension {
                 id: DimensionId::new(1),
-                kind: DimensionKind::Linear,
+                kind: DimensionKind::Horizontal,
                 start: Point2::new(0.0, 0.0),
                 end: Point2::new(100.0, 0.0),
                 offset: LengthMm(10.0),
+                tolerance: DimensionTolerance::None,
                 layer_id: missing_layer,
             })
             .unwrap();

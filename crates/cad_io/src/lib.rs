@@ -12,7 +12,7 @@ use cad_render::RenderPrimitive;
 use serde::{Deserialize, Serialize};
 
 /// The only schema version this build knows how to read and write.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// The only unit this build's schema supports. Stored in the file so a
 /// future unit change has an explicit migration signal to key off.
@@ -144,7 +144,20 @@ pub fn save_project(project: &Project, path: &Path) -> Result<(), IoError> {
     Ok(())
 }
 
+/// A project read from disk, plus how many v1 `linear` dimensions were
+/// promoted to horizontal or vertical while reading. The file itself is not
+/// rewritten.
+pub struct LoadedProject {
+    pub project: Project,
+    pub migrated_linear_dimensions: u32,
+}
+
 /// Loads and validates a project from `path`.
+///
+/// Schema v1 is still accepted. Its `linear` dimensions are promoted in
+/// memory (`|dx| >= |dy|` becomes horizontal, otherwise vertical) and missing
+/// tolerances become none. The file is left unchanged until an explicit save,
+/// which writes schema v2.
 ///
 /// # Errors
 ///
@@ -152,22 +165,98 @@ pub fn save_project(project: &Project, path: &Path) -> Result<(), IoError> {
 /// written by an incompatible version, `Validation` if the loaded project
 /// fails structural validation, or an I/O / parse error.
 pub fn load_project(path: &Path) -> Result<Project, IoError> {
-    let contents = fs::read_to_string(path)?;
-    let file: ProjectFileOwned = serde_json::from_str(&contents)?;
+    Ok(load_project_with_report(path)?.project)
+}
 
-    if file.schema_version != CURRENT_SCHEMA_VERSION {
+/// Same as [`load_project`], and reports how many v1 linear dimensions were
+/// promoted.
+///
+/// # Errors
+///
+/// See [`load_project`].
+pub fn load_project_with_report(path: &Path) -> Result<LoadedProject, IoError> {
+    let contents = fs::read_to_string(path)?;
+    parse_project_text(&contents)
+}
+
+fn parse_project_text(contents: &str) -> Result<LoadedProject, IoError> {
+    let mut value: serde_json::Value = serde_json::from_str(contents)?;
+    let version = value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            IoError::Serde(serde_json::from_str::<serde_json::Value>("").unwrap_err())
+        })?;
+    let migrated = if version == 1 {
+        migrate_v1_dimensions(&mut value)
+    } else if version == u64::from(CURRENT_SCHEMA_VERSION) {
+        0
+    } else {
+        return Err(IoError::UnsupportedSchemaVersion(
+            u32::try_from(version).unwrap_or(u32::MAX),
+        ));
+    };
+
+    let file: ProjectFileOwned = serde_json::from_value(value)?;
+    if u64::from(file.schema_version) != version {
         return Err(IoError::UnsupportedSchemaVersion(file.schema_version));
     }
     if file.units != SUPPORTED_UNITS {
         return Err(IoError::UnsupportedUnits(file.units));
     }
-
     let report = file.project.drawing.validate();
     if report.has_errors() {
         return Err(IoError::Validation(report));
     }
+    Ok(LoadedProject {
+        project: file.project,
+        migrated_linear_dimensions: migrated,
+    })
+}
 
-    Ok(file.project)
+fn migrate_v1_dimensions(value: &mut serde_json::Value) -> u32 {
+    let Some(dimensions) = value
+        .pointer_mut("/project/drawing/dimensions")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let mut migrated = 0u32;
+    for dimension in dimensions {
+        let Some(object) = dimension.as_object_mut() else {
+            continue;
+        };
+        if object.get("kind").and_then(serde_json::Value::as_str) == Some("linear") {
+            let horizontal = linear_promotes_to_horizontal(object);
+            object.insert(
+                "kind".to_owned(),
+                serde_json::Value::String(
+                    if horizontal { "horizontal" } else { "vertical" }.to_owned(),
+                ),
+            );
+            migrated += 1;
+        }
+        object
+            .entry("tolerance")
+            .or_insert_with(|| serde_json::json!({ "type": "none" }));
+    }
+    migrated
+}
+
+fn linear_promotes_to_horizontal(dimension: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let start = dimension.get("start");
+    let end = dimension.get("end");
+    let Some((sx, sy)) = start.and_then(point_xy) else {
+        return true;
+    };
+    let Some((ex, ey)) = end.and_then(point_xy) else {
+        return true;
+    };
+    (ex - sx).abs() >= (ey - sy).abs()
+}
+
+fn point_xy(value: &serde_json::Value) -> Option<(f64, f64)> {
+    Some((value.get("x")?.as_f64()?, value.get("y")?.as_f64()?))
 }
 
 /// The autosave path for a project file: `name.cadproj` ->
@@ -285,10 +374,21 @@ fn bounds_of(primitives: &[RenderPrimitive]) -> Option<Bounds> {
     let mut bounds = None;
     for primitive in primitives {
         match primitive {
-            RenderPrimitive::Line { start, end }
-            | RenderPrimitive::Dimension { start, end, .. } => {
+            RenderPrimitive::Line { start, end } => {
                 extend_bounds(&mut bounds, start.0, start.1);
                 extend_bounds(&mut bounds, end.0, end.1);
+            }
+            RenderPrimitive::Dimension {
+                kind,
+                start,
+                end,
+                offset,
+                tolerance,
+            } => {
+                let layout = cad_render::dimension_layout(*kind, *start, *end, *offset, tolerance);
+                for point in layout_points(&layout) {
+                    extend_bounds(&mut bounds, point.0, point.1);
+                }
             }
             RenderPrimitive::Polyline { points, .. } => {
                 for p in points {
@@ -355,6 +455,64 @@ fn arc_path_svg(center: (f64, f64), radius: f64, start_angle: f64, sweep_angle: 
     )
 }
 
+fn layout_points(layout: &cad_render::DimensionLayout) -> Vec<(f64, f64)> {
+    let mut points = vec![
+        layout.dimension_line.0,
+        layout.dimension_line.1,
+        layout.label_pos,
+    ];
+    for (start, end) in &layout.extension_lines {
+        points.push(*start);
+        points.push(*end);
+    }
+    for arrow in &layout.arrows {
+        points.push(arrow.tip);
+        points.push(arrow.base_a);
+        points.push(arrow.base_b);
+    }
+    points
+}
+
+fn svg_line(start: (f64, f64), end: (f64, f64)) -> String {
+    format!(
+        "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"black\" />\n",
+        start.0, -start.1, end.0, -end.1
+    )
+}
+
+fn svg_polygon(arrow: &cad_render::Arrow) -> String {
+    format!(
+        "  <polygon points=\"{},{} {},{} {},{}\" fill=\"black\" />\n",
+        arrow.tip.0, -arrow.tip.1, arrow.base_a.0, -arrow.base_a.1, arrow.base_b.0, -arrow.base_b.1
+    )
+}
+
+fn svg_label(layout: &cad_render::DimensionLayout) -> String {
+    let anchor = match layout.label_anchor {
+        cad_render::LabelAnchor::BottomCenter => "middle",
+        cad_render::LabelAnchor::BottomLeft => "start",
+    };
+    let (x, y) = (layout.label_pos.0, -layout.label_pos.1);
+    let degrees = -layout.label_angle.to_degrees();
+    format!(
+        "  <text x=\"{x}\" y=\"{y}\" font-size=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"text-after-edge\" transform=\"rotate({degrees} {x} {y})\">{}</text>\n",
+        cad_render::TEXT_HEIGHT,
+        escape_xml(&layout.label)
+    )
+}
+
+fn render_layout_svg(layout: &cad_render::DimensionLayout) -> String {
+    let mut svg = svg_line(layout.dimension_line.0, layout.dimension_line.1);
+    for (start, end) in &layout.extension_lines {
+        svg.push_str(&svg_line(*start, *end));
+    }
+    for arrow in &layout.arrows {
+        svg.push_str(&svg_polygon(arrow));
+    }
+    svg.push_str(&svg_label(layout));
+    svg
+}
+
 fn render_primitive_svg(primitive: &RenderPrimitive) -> String {
     match primitive {
         RenderPrimitive::Line { start, end } => format!(
@@ -398,18 +556,23 @@ fn render_primitive_svg(primitive: &RenderPrimitive) -> String {
             -origin.1,
             escape_xml(content)
         ),
-        RenderPrimitive::Dimension { start, end, .. } => format!(
-            "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"gray\" stroke-dasharray=\"4 2\" />\n",
-            start.0, -start.1, end.0, -end.1
-        ),
+        RenderPrimitive::Dimension {
+            kind,
+            start,
+            end,
+            offset,
+            tolerance,
+        } => {
+            let layout = cad_render::dimension_layout(*kind, *start, *end, *offset, tolerance);
+            render_layout_svg(&layout)
+        }
     }
 }
 
 /// Renders a project to an SVG document. Coordinates are flipped on Y so the
 /// drawing displays right-side-up (SVG's Y axis points down; CAD's points
-/// up). Dimension primitives are drawn as a plain dashed line between their
-/// `start`/`end` points — the full dimension-line/extension-line/arrowhead
-/// layout is a UI-layer decision (see Phase 5's write-up).
+/// up). Dimension geometry comes from [`cad_render::dimension_layout`], the
+/// same placement the canvas draws.
 #[must_use]
 pub fn export_svg(project: &Project) -> String {
     let primitives = cad_render::build_render_model(project);
@@ -444,8 +607,8 @@ pub fn save_svg(project: &Project, path: &Path) -> Result<(), IoError> {
 mod tests {
     use super::*;
     use cad_core::{
-        Circle, Entity, EntityGeometry, EntityId, Layer, LayerId, LengthMm, Line, Point2,
-        DEFAULT_LAYER_ID,
+        Circle, Dimension, DimensionId, DimensionKind, DimensionTolerance, Entity, EntityGeometry,
+        EntityId, Layer, LayerId, LengthMm, Line, Point2, DEFAULT_LAYER_ID,
     };
     use std::sync::atomic::AtomicU64;
 
@@ -513,7 +676,7 @@ mod tests {
     /// Not part of `cargo test --workspace`. Run with:
     /// `cargo test -p cad_io --lib regenerate_d0_baseline_fixture -- --ignored`
     #[test]
-    #[ignore]
+    #[ignore = "rewrites the committed schema v1 fixture"]
     fn regenerate_d0_baseline_fixture() {
         let path = baseline_fixture_path();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -703,5 +866,75 @@ mod tests {
     fn svg_large_arc_flag_reflects_sweep_magnitude() {
         assert_eq!(svg_large_arc_flag(std::f64::consts::PI * 1.5), 1);
         assert_eq!(svg_large_arc_flag(std::f64::consts::FRAC_PI_2), 0);
+    }
+
+    #[test]
+    fn v1_linear_dimension_promotes_without_rewriting_the_file() {
+        let dir = temp_dir();
+        let path = dir.join("v1.cadproj");
+        let raw = r#"{
+  "schema_version": 1,
+  "units": "millimeter",
+  "project": {
+    "id": 0,
+    "drawing": {
+      "id": 0,
+      "entities": [],
+      "layers": [{"id": 0, "name": "0", "visible": true, "locked": false}],
+      "dimensions": [{
+        "id": 1,
+        "kind": "linear",
+        "start": {"x": 0.0, "y": 0.0},
+        "end": {"x": 100.0, "y": 20.0},
+        "offset": 10.0,
+        "layer_id": 0
+      }]
+    }
+  }
+}"#;
+        fs::write(&path, raw).unwrap();
+        let loaded = load_project_with_report(&path).unwrap();
+        assert_eq!(loaded.migrated_linear_dimensions, 1);
+        assert_eq!(
+            loaded.project.drawing.dimensions[0].kind,
+            DimensionKind::Horizontal
+        );
+        assert_eq!(
+            loaded.project.drawing.dimensions[0].tolerance,
+            DimensionTolerance::None
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+        save_project(&loaded.project, &path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"schema_version\": 2"));
+        assert!(saved.contains("\"kind\": \"horizontal\""));
+        let again = load_project(&path).unwrap();
+        assert_eq!(again.drawing.dimensions[0].kind, DimensionKind::Horizontal);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn svg_uses_the_same_dimension_line_as_the_layout() {
+        let mut project = Project::default();
+        project
+            .drawing
+            .add_dimension(Dimension {
+                id: DimensionId::new(1),
+                kind: DimensionKind::Horizontal,
+                start: Point2::new(0.0, 0.0),
+                end: Point2::new(100.0, 0.0),
+                offset: LengthMm(10.0),
+                tolerance: DimensionTolerance::Symmetric {
+                    plus_minus: LengthMm(0.2),
+                },
+                layer_id: DEFAULT_LAYER_ID,
+            })
+            .unwrap();
+        let svg = export_svg(&project);
+        assert!(svg.contains("x1=\"0\" y1=\"-10\" x2=\"100\" y2=\"-10\""));
+        assert!(svg.contains("100.00 ±0.20"));
+        assert!(svg.contains("x1=\"0\" y1=\"-1\" x2=\"0\" y2=\"-12\""));
     }
 }

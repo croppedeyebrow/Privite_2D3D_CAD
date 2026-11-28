@@ -139,4 +139,4 @@
   - **순환 의존을 피하기 위해 공차 필드는 `ToleranceSpec`이 아니다.** `cad_tolerance`가 `cad_core`에 의존하므로 `cad_core::Dimension`이 `ToleranceSpec`을 담으면 순환이 생긴다. 또한 `ToleranceSpec`은 `nominal`을 품고 있어, 그것을 저장하면 기하에서 계산한 측정값과 조용히 어긋날 수 있다(11 문서 "단순 text span 금지", "기하 값과 표시용 반올림 분리"). 따라서 `cad_core`에는 nominal 없는 편차만 담는 `DimensionTolerance`를 두고, nominal은 항상 기하에서 계산한다.
   - **Phase 5의 `cad_render -> cad_geometry` 비의존 결정을 번복한다.** 결정 2가 "화면과 SVG가 같은 좌표"를 요구하므로 배치 계산이 한 곳에 있어야 한다. `cad_render`가 `cad_geometry`·`cad_tolerance`에 의존하고 `dimension_layout()`을 제공하며, `cad_app`과 `cad_io`는 그 결과만 그린다. 02 문서의 의존성 다이어그램을 함께 갱신한다.
 - **검증:** 11 문서 "치수선 배치 규칙" 절의 테스트 오라클(기댓값이 명시된 좌표 케이스), v1 fixture의 열기→마이그레이션→저장→재열기, 화면과 SVG의 동일 좌표 비교, 공차 3종 라벨 포맷.
-- **상태:** ACCEPTED (2026-11-09 사용자 승인) · **구현 검증 대기.** 결정은 확정이고 구현·테스트 증거는 아직 없다.
+- **상태:** ACCEPTED (2026-11-09 사용자 승인). 구현 증거는 `docs/검증_산출물/08_D3_치수.md`.

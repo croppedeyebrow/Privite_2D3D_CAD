@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use cad_core::{
-    AngleRad, Arc, Circle, Drawing, EntityGeometry, EntityId, LengthMm, Line, Point2, Rectangle,
-    Text,
+    AngleRad, Arc, Circle, DimensionKind, Drawing, EntityGeometry, EntityId, LengthMm, Line,
+    Point2, Rectangle, Text,
 };
 
 pub const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
@@ -20,6 +20,9 @@ pub enum Tool {
     Circle,
     Arc,
     Text,
+    DimensionHorizontal,
+    DimensionVertical,
+    DimensionAligned,
 }
 
 impl Tool {
@@ -31,6 +34,12 @@ impl Tool {
         Tool::Text,
     ];
 
+    pub const DIMENSION_TOOLS: [Tool; 3] = [
+        Tool::DimensionHorizontal,
+        Tool::DimensionVertical,
+        Tool::DimensionAligned,
+    ];
+
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -40,6 +49,19 @@ impl Tool {
             Tool::Circle => "원",
             Tool::Arc => "호",
             Tool::Text => "텍스트",
+            Tool::DimensionHorizontal => "수평 치수",
+            Tool::DimensionVertical => "수직 치수",
+            Tool::DimensionAligned => "정렬 치수",
+        }
+    }
+
+    #[must_use]
+    pub fn dimension_kind(self) -> Option<DimensionKind> {
+        match self {
+            Tool::DimensionHorizontal => Some(DimensionKind::Horizontal),
+            Tool::DimensionVertical => Some(DimensionKind::Vertical),
+            Tool::DimensionAligned => Some(DimensionKind::Aligned),
+            _ => None,
         }
     }
 }
@@ -61,6 +83,11 @@ pub enum DrawState {
     TextPending {
         origin: (f64, f64),
         content: String,
+    },
+    /// First point of a horizontal, vertical, or aligned dimension.
+    DimensionStart {
+        kind: DimensionKind,
+        start: (f64, f64),
     },
     /// Dragging the current selection (one or many entities together).
     /// `screen_delta` accumulates raw pixel motion for live preview; it is
@@ -166,6 +193,10 @@ pub fn preview_measurement(draw_state: &DrawState, hover: (f64, f64)) -> Option<
                 dist(*center, *start),
                 sweep.to_degrees()
             ))
+        }
+        DrawState::DimensionStart { kind, start } => {
+            let length = cad_render::measured_length(*kind, *start, hover);
+            Some(format!("치수: {length:.2} mm"))
         }
         _ => None,
     }

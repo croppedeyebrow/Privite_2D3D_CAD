@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 cad_core = { path = "../cad_core" }
 cad_geometry = { path = "../cad_geometry" }
+cad_render = { path = "../cad_render" }
 
 [lints]
 workspace = true
