@@ -3,6 +3,8 @@
 *.cadproj
 *.cadproj.tmp
 *.autosave.cadproj
+# D0 baseline sample is the one project file the tests round-trip.
+!/fixtures/d0/baseline.cadproj
 /backups/
 /.claude/
 

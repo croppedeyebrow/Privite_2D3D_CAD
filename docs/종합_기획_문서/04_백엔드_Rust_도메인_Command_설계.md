@@ -1,9 +1,11 @@
 # in-process BE 도메인과 명령·동시성
 
-> 문서상태: **기획 확정 전 · 구현 검증 필요**  
-> 문서버전: v2.1-draft (2026-10-25)  
-> 문서목적: in-process BE 도메인과 명령·동시성
-> 원문 추적: 2
+> 문서상태: **v2.2 정렬 적용**  
+> 문서버전: v2.2-draft (2026-11-28)  
+> 문서목적: in-process 도메인과 명령
+> 상위 결정: `18_참고구현_정렬_결정.md`
+
+제도 `Drawing`과 파트 `Document`는 별도 타입이다. 둘 다 L4 명령으로만 바뀐다. 아래 스키마의 파트 필드는 S 단계에서 생긴다. 지금 코드의 원본은 `cad_core::Project`/`Drawing`이다.
 
 ---
 
@@ -53,19 +55,18 @@ UI  -> Draft Input (temporary)
     -> GPU upload scheduled (cache derived)
 ```
 
-- 계산이 오래 걸릴 때 UI는 **상태 불변 스냅샷**을 계속 표시하고 취소/상태 피드백 제공.
-- stale async result: `expected_revision` mismatch이면 결과 폐기 또는 명시적 재계산.
-- 커널 호출의 thread safety가 입증되기 전에는 **전용 단일 모델 워커에서 직렬화**; C++ 예외를 Rust로 넘기지 않고 Result로 변환.
-- FFI 비용이 높은 fine-grained 함수 남발 대신 coarse-grained Feature operation 처리.
-- fatal native crash 격리는 프로세스 외 워커가 필요: 초기에는 C++ unit tests/validation/보수적 한계를 두고, 외부 파일 import 등 위험한 단계의 별도 프로세스 격리 PoC를 병행.
+- 계산이 오래 걸릴 때 UI는 마지막 성공 스냅샷을 계속 표시한다.
+- `expected_revision`이 맞지 않으면 그 결과는 버린다.
+- 솔리드 재계산은 단일 작업에서 직렬로 수행하고 Result로 돌려준다.
+- 피처 단위로 커널을 호출한다.
 
 ## 6. 언어·런타임 정책
 
-- Rust: UI, 도메인, command, sketch graph, persistence, CLI, renderer.
-- C++(종속 코드/작은 façade): OCCT B-Rep kernel, Boolean, STEP, tessellation. **Rust만 사용한다는 이전 방향을 바꾸는 제안**이며 10번 ADR 게이트 필요.
-- WGSL: GPU 셰이더.
-- Python/웹 서버/클라우드: 초기 필수 아님. 필요한 경우 batch scripting을 CLI/API로 먼저 지원.
-- `#![forbid(unsafe_code)]`는 안전한 pure-Rust crates에 유지, **`cad_kernel_occt`/GPU FFI의 예외를 격리·문서화**. workspace 전체 unsafe 전면 금지와 OCCT 연동은 동시에 충족될 수 없음.
+- Rust가 문서, 명령, 스케치, 저장, CLI, 커널 포트를 담당한다.
+- C++ 커널은 현행 계획에 없다.
+- wgpu는 3D 뷰 단계(S3)의 검토 항목이다.
+- 웹과 MCP는 S5 뒤다. 그 전에는 CLI가 명령 레지스트리를 호출한다.
+- `#![forbid(unsafe_code)]`는 워크스페이스 전체에서 유지한다.
 
 ## 핵심 계약(설계용 인터페이스)
 
@@ -88,7 +89,7 @@ pub trait SolidKernelPort {
 - `expected_revision`으로 비동기 stale result와 동시 수정 충돌을 식별합니다.
 - Geometry/Kernel 결과는 staging 모델에서 검증 후 commit합니다.
 - UI는 Document를 직접 mutate하지 않으며 읽기용 snapshot으로 렌더링합니다.
-- 외부 STEP ID, DXF handle, OCCT face index는 내부 StableID의 대체값이 아닙니다.
+- 외부 STEP ID, DXF handle, 커널 face index는 내부 StableID의 대체값이 아닙니다.
 
 
 ## Feature 재계산 규약

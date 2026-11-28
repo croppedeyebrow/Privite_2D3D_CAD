@@ -1,9 +1,9 @@
 # B-Rep 커널과 피처 재계산
 
-> 문서상태: **기획 확정 전 · 구현 검증 필요**  
-> 문서버전: v2.1-draft (2026-10-25)  
+> 문서상태: **v2.2 정렬 적용 · 커널은 순수 Rust 포트**  
+> 문서버전: v2.2-draft (2026-11-28)  
 > 문서목적: B-Rep 커널과 피처 재계산
-> 원문 추적: 6
+> 상위 결정: `18_참고구현_정렬_결정.md`. 구현 시점은 S0~S2다. C++ OCCT 어댑터는 현행 경로가 아니다.
 
 ---
 
@@ -19,7 +19,7 @@
 ## 2. KernelPort 추상화(예시 인터페이스)
 
 ```rust
-// 설계용 의사코드. 실제 OCCT/Truck API가 아님.
+// 설계용 의사코드. 순수 Rust 구현이 채울 포트이며 OCCT/Truck API가 아니다.
 trait CadKernel {
     fn create_face(&mut self, profile: &ClosedRegion, policy: &GeoPolicy) -> KernelResult<ShapeKey>;
     fn extrude(&mut self, profile: ShapeKey, direction: Vector3, mm: f64) -> KernelResult<ShapeKey>;
@@ -85,11 +85,13 @@ B-Rep Boolean/Fillet 후 TopoDS Face/Edge 순서가 바뀌거나 분할·소멸�
 
 ## 6. 커널 기술 후보
 
-### 우선 후보: OCCT
+현행 후보는 순수 Rust 커널 포트다(ADR-010). 아래 OCCT 항목은 기각된 대안의 메모다.
 
-- 장점: 성숙한 B-Rep modeling, boolean, STEP/IGES, model validity, tessellation.
-- 비용: C++ build + Rust FFI, OS/VC++ runtime/installer, native crash risks, license obligations, object ownership, topological naming engineering.
-- 권고: Rust `cad_kernel_api` trait, `cad_kernel_occt` 전용 crate와 `native/occt_bridge`만 C++; 앱·도메인·UI Rust 유지.
+### 기각된 후보: OCCT
+
+- 장점: 성숙한 B-Rep, boolean, STEP, tessellation.
+- 비용: C++ 빌드, FFI, 크래시, 라이선스, 위상 이름.
+- v2.2에서는 `cad_kernel_occt`와 `native/occt_bridge`를 만들지 않는다.
 
 ### 대안 후보: Truck (pure Rust)
 

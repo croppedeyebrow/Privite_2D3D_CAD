@@ -444,9 +444,84 @@ pub fn save_svg(project: &Project, path: &Path) -> Result<(), IoError> {
 mod tests {
     use super::*;
     use cad_core::{
-        Entity, EntityGeometry, EntityId, Layer, LayerId, Line, Point2, DEFAULT_LAYER_ID,
+        Circle, Entity, EntityGeometry, EntityId, Layer, LayerId, LengthMm, Line, Point2,
+        DEFAULT_LAYER_ID,
     };
     use std::sync::atomic::AtomicU64;
+
+    /// The drawing committed at `fixtures/d0/baseline.cadproj`.
+    /// A 100 mm line and a circle on the default layer, plus an empty
+    /// annotations layer. This is the D0 sample, not a product template.
+    fn baseline_project() -> Project {
+        let mut project = Project::default();
+        project
+            .drawing
+            .add_layer(Layer::new(LayerId::new(1), "annotations"))
+            .unwrap();
+        project
+            .drawing
+            .add_entity(Entity {
+                id: EntityId::new(1),
+                layer_id: DEFAULT_LAYER_ID,
+                geometry: EntityGeometry::Line(Line {
+                    start: Point2::new(0.0, 0.0),
+                    end: Point2::new(100.0, 0.0),
+                }),
+            })
+            .unwrap();
+        project
+            .drawing
+            .add_entity(Entity {
+                id: EntityId::new(2),
+                layer_id: DEFAULT_LAYER_ID,
+                geometry: EntityGeometry::Circle(Circle {
+                    center: Point2::new(50.0, 30.0),
+                    radius: LengthMm(10.0),
+                }),
+            })
+            .unwrap();
+        project
+    }
+
+    fn baseline_fixture_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/d0/baseline.cadproj")
+    }
+
+    #[test]
+    fn d0_baseline_fixture_round_trips() {
+        let path = baseline_fixture_path();
+        let loaded = load_project(&path).unwrap();
+        let expected = baseline_project();
+        assert_eq!(loaded, expected);
+        assert_eq!(loaded.drawing.entities.len(), 2);
+        assert_eq!(loaded.drawing.layers.len(), 2);
+
+        let dir = temp_dir();
+        let saved = dir.join("baseline.cadproj");
+        save_project(&loaded, &saved).unwrap();
+        let again = load_project(&saved).unwrap();
+        assert_eq!(again, expected);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"schema_version\": 1"));
+        assert!(raw.contains("\"units\": \"millimeter\""));
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rewrites `fixtures/d0/baseline.cadproj` from [`baseline_project`].
+    /// Not part of `cargo test --workspace`. Run with:
+    /// `cargo test -p cad_io --lib regenerate_d0_baseline_fixture -- --ignored`
+    #[test]
+    #[ignore]
+    fn regenerate_d0_baseline_fixture() {
+        let path = baseline_fixture_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        save_project(&baseline_project(), &path).unwrap();
+        if let Some(parent) = path.parent() {
+            fs::remove_dir_all(parent.join("backups")).ok();
+        }
+    }
 
     static TEST_DIR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 

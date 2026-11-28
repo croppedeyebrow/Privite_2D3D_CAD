@@ -1,7 +1,8 @@
 # OCCT/Truck와 FFI 위험
 
-> 문서상태: **기획 확정 전 · 구현 검증 필요**  
-> 문서버전: v2.1-draft (2026-10-25)  
+> 문서상태: **v2.2 본문보다 18번 결정과 D/S 로드맵이 우선**  
+> 문서버전: v2.2-draft (2026-11-28)  
+> 상위 결정: 종합_기획_문서/18_참고구현_정렬_결정.md 와 개발_과정_단계별/00_개발_로드맵_마일스톤.md  
 > 문서목적: 실제 CAD 구현 시 알아야 할 기술 원리·역할·실패 요건
 
 ---
@@ -26,11 +27,13 @@ trait CadKernel {
 
 ## 6. 커널 기술 후보
 
-### 우선 후보: OCCT
+이 파일은 FFI를 공부할 때의 메모다. 현행 계획은 순수 Rust 커널이며 OCCT 크레이트를 만들지 않는다(ADR-010).
 
-- 장점: 성숙한 B-Rep modeling, boolean, STEP/IGES, model validity, tessellation.
-- 비용: C++ build + Rust FFI, OS/VC++ runtime/installer, native crash risks, license obligations, object ownership, topological naming engineering.
-- 권고: Rust `cad_kernel_api` trait, `cad_kernel_occt` 전용 crate와 `native/occt_bridge`만 C++; 앱·도메인·UI Rust 유지.
+### 기각된 후보: OCCT
+
+- 장점: 성숙한 B-Rep, boolean, STEP, tessellation.
+- 비용: C++ 빌드, FFI, 크래시, 라이선스, 위상 이름.
+- `cad_kernel_occt`와 `native/occt_bridge`는 현행 워크스페이스에 없다.
 
 ### 대안 후보: Truck (pure Rust)
 

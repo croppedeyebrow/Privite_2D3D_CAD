@@ -1,9 +1,11 @@
 # CLI·배치·향후 플러그인 설계
 
-> 문서상태: **기획 확정 전 · 구현 검증 필요**  
-> 문서버전: v2.1-draft (2026-10-25)  
-> 문서목적: CLI·배치·향후 플러그인 설계
-> 원문 추적: 2;8
+> 문서상태: **v2.2 정렬 적용**  
+> 문서버전: v2.2-draft (2026-11-28)  
+> 문서목적: CLI·배치·이후 자동화
+> 상위 결정: `18_참고구현_정렬_결정.md`
+
+CLI는 별도 도메인을 갖지 않는다. D2 이후에는 GUI와 같은 명령 이름을 재생한다. MCP와 플러그인은 그 레지스트리가 생긴 뒤의 얇은 호출자다. 지금 범위에 넣지 않는다.
 
 ---
 
@@ -22,13 +24,13 @@ cad recover model.cadstudio.autosave --out recovered.cadstudio
 
 ## CLI 안정 인터페이스
 
-| 명령 | R1/R2 범위 | 오류 처리 |
+| 명령 | 단계 | 오류 처리 |
 |---|---|---|
-| `cad validate` | 스키마·참조·형상 검사 | machine-readable report + exit code |
-| `cad inspect` | 구조·피처·문제 조회 | 파일 손상 시 partial report |
-| `cad export` | svg/step/stl(릴리즈 순서에 따라) | 중간 파일 삭제 정책 명시 |
-| `cad recover` | recovery candidate→별도 출력 | 원본 덮어쓰기 금지 |
-| `cad render` | R3 도입 시 PNG | headless GPU 미지원이면 명시적 실패 |
+| `validate` `inspect` `export`(SVG) `recover` `batch-export` | 이미 CLI에 있음 | 비정상 파일은 리포트 후 비제로 종료. recover는 원본을 덮어쓰지 않음 |
+| `run` (명령 이름 재생) | D2 | GUI와 같은 레지스트리. 실패한 명령은 문서를 그대로 둠 |
+| `export` DXF 서브셋 | D5 | 손실 표를 stdout에 남김 |
+| `export` STEP | S4, 어댑터 승인 후 | 미구현이면 명시적 실패 |
+| MCP / 제어 채널 | S5 이후 | 레지스트리 밖의 상태를 바꾸지 않음 |
 
 - CLI 입력은 UI와 동일한 application service로 처리합니다.
 - 향후 스크립트/플러그인은 버전 고정 API, sandbox, resource budget, deterministic batch 계약이 마련된 후 검토합니다.

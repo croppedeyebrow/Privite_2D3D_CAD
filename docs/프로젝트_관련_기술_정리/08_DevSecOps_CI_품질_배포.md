@@ -1,7 +1,8 @@
 # CI/CD·테스트·라이선스
 
-> 문서상태: **기획 확정 전 · 구현 검증 필요**  
-> 문서버전: v2.1-draft (2026-10-25)  
+> 문서상태: **v2.2 본문보다 18번 결정과 D/S 로드맵이 우선**  
+> 문서버전: v2.2-draft (2026-11-28)  
+> 상위 결정: 종합_기획_문서/18_참고구현_정렬_결정.md 와 개발_과정_단계별/00_개발_로드맵_마일스톤.md  
 > 문서목적: 실제 CAD 구현 시 알아야 할 기술 원리·역할·실패 요건
 
 ---
@@ -33,7 +34,7 @@
 | GPU driver fault | device reinit/clear message, no domain mutation | device-lost simulation |
 | 스크립트/매크로(P2) | sandbox, file/network permissions, untrusted macro disabled by default | malicious script fixtures |
 
-`unsafe` 선언을 `cad_kernel_occt` 전용 FFI boundary로 제한하고 code review checklist/ASan or equivalent native tests을 사용. Rust 전체가 메모리 안전이라는 마케팅 문구로 FFI 위험을 덮지 않음.
+`#![forbid(unsafe_code)]`는 워크스페이스 전체에서 유지한다. C++ FFI 경계 크레이트는 현행 계획에 없다.
 
 ## 5. DevOps/CI/CD (Windows 우선)
 
