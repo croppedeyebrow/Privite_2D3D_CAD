@@ -616,6 +616,7 @@ name = "cad_io"
 version = "0.1.0"
 dependencies = [
  "cad_core",
+ "cad_geometry",
  "cad_render",
  "serde",
  "serde_json",

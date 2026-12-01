@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod dxf;
+
+pub use dxf::{dxf_to_project, load_dxf, project_to_dxf, save_dxf, DxfLossReport};
+
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -45,6 +49,8 @@ pub enum IoError {
     /// The temp file that was just written did not deserialize back to an
     /// identical project. Save was aborted before touching the real file.
     RoundTripMismatch,
+    /// ASCII DXF R12 subset could not be read, or the file exceeds a limit.
+    Dxf(String),
 }
 
 impl From<io::Error> for IoError {
@@ -72,6 +78,7 @@ impl fmt::Display for IoError {
             Self::RoundTripMismatch => {
                 write!(f, "saved file did not round-trip to an identical project")
             }
+            Self::Dxf(message) => write!(f, "DXF error: {message}"),
         }
     }
 }

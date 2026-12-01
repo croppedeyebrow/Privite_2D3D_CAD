@@ -23,6 +23,8 @@ fn print_help() {
         "cad_cli commands:\n\
          \x20 validate <path.cadproj>\n\
          \x20 export <path.cadproj> [output.svg]\n\
+         \x20 export-dxf <in.cadproj> <out.dxf>\n\
+         \x20 import-dxf <in.dxf> <out.cadproj>\n\
          \x20 batch-export <directory>\n\
          \x20 inspect <path.cadproj>\n\
          \x20 recover <path.cadproj>\n\
@@ -38,6 +40,8 @@ fn run(command: &str, args: impl Iterator<Item = String>) -> Result<(), String> 
         }
         "validate" => run_validate(args),
         "export" => run_export(args),
+        "export-dxf" => run_export_dxf(args),
+        "import-dxf" => run_import_dxf(args),
         "batch-export" => run_batch_export(args),
         "inspect" => run_inspect(args),
         "recover" => run_recover(args),
@@ -74,6 +78,30 @@ fn run_export(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     cad_io::save_svg(&project, &out_path)
         .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
     println!("exported {path} -> {}", out_path.display());
+    Ok(())
+}
+
+fn run_export_dxf(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let path = next_arg(&mut args, "export-dxf <in.cadproj> <out.dxf>")?;
+    let out_path = next_arg(&mut args, "export-dxf <in.cadproj> <out.dxf>")?;
+    let project = cad_io::load_project(Path::new(&path))
+        .map_err(|error| format!("failed to load {path}: {error}"))?;
+    let report = cad_io::save_dxf(&project, Path::new(&out_path))
+        .map_err(|error| format!("failed to write {out_path}: {error}"))?;
+    println!("{}", report.table());
+    println!("exported {path} -> {out_path}");
+    Ok(())
+}
+
+fn run_import_dxf(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let path = next_arg(&mut args, "import-dxf <in.dxf> <out.cadproj>")?;
+    let out_path = next_arg(&mut args, "import-dxf <in.dxf> <out.cadproj>")?;
+    let (project, report) = cad_io::load_dxf(Path::new(&path))
+        .map_err(|error| format!("failed to read {path}: {error}"))?;
+    cad_io::save_project(&project, Path::new(&out_path))
+        .map_err(|error| format!("failed to write {out_path}: {error}"))?;
+    println!("{}", report.table());
+    println!("imported {path} -> {out_path}");
     Ok(())
 }
 
@@ -450,6 +478,45 @@ mod tests {
         assert!(result.is_err());
         assert!(!output.exists());
         assert_eq!(fs::read(&input).unwrap(), original);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn export_dxf_keeps_the_native_file_and_import_reads_the_line() {
+        let dir = temp_dir();
+        let native = dir.join("in.cadproj");
+        let dxf = dir.join("out.dxf");
+        let back = dir.join("back.cadproj");
+        let mut project = Project::default();
+        project
+            .drawing
+            .add_entity(Entity {
+                id: EntityId::new(1),
+                layer_id: DEFAULT_LAYER_ID,
+                geometry: EntityGeometry::Line(Line {
+                    start: Point2::new(0.0, 0.0),
+                    end: Point2::new(12.0, 0.0),
+                }),
+            })
+            .unwrap();
+        cad_io::save_project(&project, &native).unwrap();
+        let original = fs::read(&native).unwrap();
+
+        let exported = run(
+            "export-dxf",
+            args(&[native.to_str().unwrap(), dxf.to_str().unwrap()]),
+        );
+        assert!(exported.is_ok(), "{exported:?}");
+        assert_eq!(fs::read(&native).unwrap(), original);
+
+        let imported = run(
+            "import-dxf",
+            args(&[dxf.to_str().unwrap(), back.to_str().unwrap()]),
+        );
+        assert!(imported.is_ok(), "{imported:?}");
+        let loaded = cad_io::load_project(&back).unwrap();
+        assert_eq!(loaded.drawing.entities.len(), 1);
 
         fs::remove_dir_all(&dir).ok();
     }
