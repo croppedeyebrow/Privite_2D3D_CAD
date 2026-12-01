@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use cad_core::{
     AngleRad, Arc, Circle, DimensionKind, Drawing, EntityGeometry, EntityId, LengthMm, Line,
-    Point2, Rectangle, Text,
+    Point2, Polyline, Rectangle, Text,
 };
 
 pub const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
@@ -16,6 +16,7 @@ pub const DEFAULT_TEXT_HEIGHT_MM: f64 = 5.0;
 pub enum Tool {
     Select,
     Line,
+    Polyline,
     Rectangle,
     Circle,
     Arc,
@@ -26,8 +27,9 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const DRAWING_TOOLS: [Tool; 5] = [
+    pub const DRAWING_TOOLS: [Tool; 6] = [
         Tool::Line,
+        Tool::Polyline,
         Tool::Rectangle,
         Tool::Circle,
         Tool::Arc,
@@ -45,6 +47,7 @@ impl Tool {
         match self {
             Tool::Select => "선택",
             Tool::Line => "선",
+            Tool::Polyline => "폴리라인",
             Tool::Rectangle => "사각형",
             Tool::Circle => "원",
             Tool::Arc => "호",
@@ -83,6 +86,10 @@ pub enum DrawState {
     TextPending {
         origin: (f64, f64),
         content: String,
+    },
+    /// Vertices already accepted for the polyline tool.
+    Polyline {
+        points: Vec<(f64, f64)>,
     },
     /// First point of a horizontal, vertical, or aligned dimension.
     DimensionStart {
@@ -198,6 +205,21 @@ pub fn preview_measurement(draw_state: &DrawState, hover: (f64, f64)) -> Option<
             let length = cad_render::measured_length(*kind, *start, hover);
             Some(format!("치수: {length:.2} mm"))
         }
+        DrawState::Polyline { points } => {
+            let mut preview = points.clone();
+            preview.push(hover);
+            let length = cad_geometry::polyline_length(&Polyline {
+                points: preview
+                    .iter()
+                    .map(|point| Point2::new(point.0, point.1))
+                    .collect(),
+                closed: false,
+            });
+            Some(format!(
+                "길이: {:.2} mm  |  Enter 또는 우클릭으로 종료, 시작점 클릭으로 닫기",
+                length.0
+            ))
+        }
         _ => None,
     }
 }
@@ -211,30 +233,95 @@ pub fn text_geometry(origin: (f64, f64), content: String) -> EntityGeometry {
     })
 }
 
-/// Finds the entity whose nearest snap candidate point (endpoint, midpoint,
-/// center, corner — see `cad_geometry::snap_candidates`) is closest to
-/// `world_point`, within `tolerance_mm`. Entities on a hidden layer are not
-/// selectable, matching what's actually visible on screen.
+/// Finds the visible entity whose stroke is closest to `world_point`, within
+/// `tolerance_mm`. The stroke is the segment, rim, or arc, so a click between
+/// snap points still selects the entity. A circle or arc centre also counts.
+/// Hidden layers are skipped.
 #[must_use]
 pub fn hit_test(drawing: &Drawing, world_point: (f64, f64), tolerance_mm: f64) -> Option<EntityId> {
     let target = Point2::new(world_point.0, world_point.1);
-    let tolerance = LengthMm(tolerance_mm);
     let mut best: Option<(EntityId, f64)> = None;
 
     for entity in &drawing.entities {
         if !cad_render::is_layer_visible(drawing, entity.layer_id) {
             continue;
         }
-        let candidates = cad_geometry::snap_candidates(&entity.geometry);
-        if let Some(hit) = cad_geometry::nearest_point(target, &candidates, tolerance) {
-            let dist = cad_geometry::distance(target, hit).0;
-            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
-                best = Some((entity.id, dist));
-            }
+        let dist = cad_geometry::distance_to_geometry(&entity.geometry, target).0;
+        if dist <= tolerance_mm && best.is_none_or(|(_, best_dist)| dist < best_dist) {
+            best = Some((entity.id, dist));
         }
     }
 
     best.map(|(id, _)| id)
+}
+
+/// What one click does to an in-progress polyline.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PolylineGesture {
+    /// Keep collecting vertices.
+    Continue(Vec<(f64, f64)>),
+    /// The click finished the polyline.
+    Commit {
+        points: Vec<(f64, f64)>,
+        closed: bool,
+    },
+    /// The click landed on the previous vertex.
+    Ignore,
+}
+
+/// A click within `tolerance_mm` of the first vertex closes the polyline once
+/// three vertices exist. `world` is the cursor before snapping, so the close
+/// test is the start point itself. Later clicks use `snapped`.
+#[must_use]
+pub fn polyline_click(
+    points: &[(f64, f64)],
+    world: (f64, f64),
+    snapped: (f64, f64),
+    tolerance_mm: f64,
+) -> PolylineGesture {
+    if points.len() >= 3 {
+        let start = points[0];
+        if hypot(world, start) <= tolerance_mm {
+            return PolylineGesture::Commit {
+                points: points.to_vec(),
+                closed: true,
+            };
+        }
+    }
+    if points
+        .last()
+        .is_some_and(|last| hypot(*last, snapped) <= 1.0e-9)
+    {
+        return PolylineGesture::Ignore;
+    }
+    let mut next = points.to_vec();
+    next.push(snapped);
+    PolylineGesture::Continue(next)
+}
+
+/// An open polyline needs two vertices. Fewer means the gesture is cancelled.
+#[must_use]
+pub fn polyline_finish(points: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
+    if points.len() >= 2 {
+        Some(points.to_vec())
+    } else {
+        None
+    }
+}
+
+fn hypot(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+#[must_use]
+pub fn polyline_geometry(points: &[(f64, f64)], closed: bool) -> EntityGeometry {
+    EntityGeometry::Polyline(Polyline {
+        points: points
+            .iter()
+            .map(|point| Point2::new(point.0, point.1))
+            .collect(),
+        closed,
+    })
 }
 
 /// Snaps `raw` to the nearest visible entity's snap candidate within
@@ -394,6 +481,85 @@ mod tests {
     fn hit_test_returns_none_outside_tolerance() {
         let drawing = drawing_with_line((0.0, 0.0), (10.0, 0.0));
         assert_eq!(hit_test(&drawing, (5.0, 5.0), 1.0), None);
+    }
+
+    #[test]
+    fn hit_test_selects_a_line_edge_away_from_snap_points() {
+        let drawing = drawing_with_line((0.0, 0.0), (10.0, 0.0));
+        assert_eq!(hit_test(&drawing, (2.5, 0.4), 0.5), Some(EntityId::new(1)));
+    }
+
+    #[test]
+    fn hit_test_selects_a_circle_rim() {
+        let mut project = Project::default();
+        project
+            .drawing
+            .add_entity(Entity {
+                id: EntityId::new(1),
+                layer_id: DEFAULT_LAYER_ID,
+                geometry: circle_geometry((0.0, 0.0), (10.0, 0.0)),
+            })
+            .unwrap();
+        assert_eq!(
+            hit_test(&project.drawing, (0.0, 10.4), 1.0),
+            Some(EntityId::new(1))
+        );
+    }
+
+    #[test]
+    fn hit_test_selects_a_rectangle_edge() {
+        let mut project = Project::default();
+        project
+            .drawing
+            .add_entity(Entity {
+                id: EntityId::new(1),
+                layer_id: DEFAULT_LAYER_ID,
+                geometry: rectangle_geometry((0.0, 0.0), (10.0, 10.0)),
+            })
+            .unwrap();
+        assert_eq!(
+            hit_test(&project.drawing, (5.0, -0.3), 0.5),
+            Some(EntityId::new(1))
+        );
+    }
+
+    #[test]
+    fn polyline_click_closes_on_the_start_point() {
+        let points = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+        assert_eq!(
+            polyline_click(&points, (0.2, 0.0), (4.0, 4.0), 0.5),
+            PolylineGesture::Commit {
+                points: points.to_vec(),
+                closed: true,
+            }
+        );
+    }
+
+    #[test]
+    fn polyline_click_appends_a_snapped_vertex() {
+        let points = [(0.0, 0.0), (10.0, 0.0)];
+        assert_eq!(
+            polyline_click(&points, (10.0, 10.0), (10.0, 10.0), 0.5),
+            PolylineGesture::Continue(vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)])
+        );
+    }
+
+    #[test]
+    fn polyline_click_ignores_a_repeated_vertex() {
+        let points = [(0.0, 0.0), (10.0, 0.0)];
+        assert_eq!(
+            polyline_click(&points, (10.0, 0.0), (10.0, 0.0), 0.5),
+            PolylineGesture::Ignore
+        );
+    }
+
+    #[test]
+    fn polyline_finish_needs_two_vertices() {
+        assert_eq!(polyline_finish(&[(0.0, 0.0)]), None);
+        assert_eq!(
+            polyline_finish(&[(0.0, 0.0), (10.0, 0.0)]),
+            Some(vec![(0.0, 0.0), (10.0, 0.0)])
+        );
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! earlier command in the same script.
 
 use cad_core::{
-    Circle, Entity, EntityGeometry, EntityId, LayerId, LengthMm, Line, Point2, DEFAULT_LAYER_ID,
+    Circle, Entity, EntityGeometry, EntityId, LayerId, LengthMm, Line, Point2, Polyline,
+    DEFAULT_LAYER_ID,
 };
 
 use crate::{CommandError, CommandHistory, DrawingCommand, Project};
@@ -26,6 +27,12 @@ pub enum NamedCommand {
         center: Point2,
         radius: LengthMm,
     },
+    Polyline {
+        id: EntityId,
+        layer_id: LayerId,
+        points: Vec<Point2>,
+        closed: bool,
+    },
     Move {
         id: EntityId,
         dx: LengthMm,
@@ -40,6 +47,7 @@ impl NamedCommand {
         match self {
             Self::Line { .. } => "line",
             Self::Circle { .. } => "circle",
+            Self::Polyline { .. } => "polyline",
             Self::Move { .. } => "move",
             Self::Undo => "undo",
         }
@@ -71,6 +79,19 @@ impl NamedCommand {
                 geometry: EntityGeometry::Circle(Circle {
                     center: *center,
                     radius: *radius,
+                }),
+            })),
+            Self::Polyline {
+                id,
+                layer_id,
+                points,
+                closed,
+            } => Some(DrawingCommand::AddEntity(Entity {
+                id: *id,
+                layer_id: *layer_id,
+                geometry: EntityGeometry::Polyline(Polyline {
+                    points: points.clone(),
+                    closed: *closed,
                 }),
             })),
             Self::Move { id, dx, dy } => Some(DrawingCommand::MoveEntity {
@@ -123,13 +144,14 @@ pub fn apply_script(project: &mut Project, commands: &[NamedCommand]) -> Result<
     Ok(())
 }
 
-/// Parses `line`, `circle`, `move`, and `undo` tokens.
+/// Parses `line`, `circle`, `polyline`, `move`, and `undo` tokens.
 ///
 /// Shapes are placed on the default layer. Numbers are millimetres.
 ///
 /// ```text
 /// line <id> <x1> <y1> <x2> <y2>
 /// circle <id> <cx> <cy> <radius>
+/// polyline <id> <open|closed> <count> <x> <y> ...
 /// move <id> <dx> <dy>
 /// undo
 /// ```
@@ -157,6 +179,21 @@ pub fn parse_script<'a>(
                 center: token_point(&mut tokens, name)?,
                 radius: token_length(&mut tokens, name)?,
             },
+            "polyline" => {
+                let id = token_id(&mut tokens, name)?;
+                let closed = token_closed(&mut tokens)?;
+                let count = token_count(&mut tokens)?;
+                let mut points = Vec::with_capacity(count);
+                for _ in 0..count {
+                    points.push(token_point(&mut tokens, name)?);
+                }
+                NamedCommand::Polyline {
+                    id,
+                    layer_id: DEFAULT_LAYER_ID,
+                    points,
+                    closed,
+                }
+            }
             "move" => NamedCommand::Move {
                 id: token_id(&mut tokens, name)?,
                 dx: token_length(&mut tokens, name)?,
@@ -190,6 +227,26 @@ fn token_length<'a>(
         .parse::<f64>()
         .map_err(|_| format!("{command}: invalid number '{raw}'"))?;
     Ok(LengthMm(value))
+}
+
+fn token_closed<'a>(tokens: &mut impl Iterator<Item = &'a str>) -> Result<bool, String> {
+    match next_token(tokens, "polyline")? {
+        "open" => Ok(false),
+        "closed" => Ok(true),
+        other => Err(format!("polyline: expected open or closed, got '{other}'")),
+    }
+}
+
+fn token_count<'a>(tokens: &mut impl Iterator<Item = &'a str>) -> Result<usize, String> {
+    let raw = next_token(tokens, "polyline")?;
+    let count = raw
+        .parse::<u64>()
+        .map_err(|_| format!("polyline: invalid count '{raw}'"))?;
+    let count = usize::try_from(count).map_err(|_| format!("polyline: invalid count '{raw}'"))?;
+    if count < 2 {
+        return Err(format!("polyline: need at least 2 points, got {count}"));
+    }
+    Ok(count)
 }
 
 fn token_point<'a>(
@@ -338,5 +395,35 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, CommandError::NothingToUndo);
         assert_eq!(project, Project::default());
+    }
+
+    #[test]
+    fn polyline_script_adds_a_closed_shape_and_undoes_it() {
+        let script = parse_script([
+            "polyline", "1", "closed", "3", "0", "0", "10", "0", "10", "10",
+        ])
+        .unwrap();
+        let mut project = Project::default();
+        let mut history = CommandHistory::default();
+        apply_named(&mut history, &mut project, &script[0]).unwrap();
+        assert_eq!(
+            project.drawing.entities[0].geometry,
+            EntityGeometry::Polyline(Polyline {
+                points: vec![
+                    Point2::new(0.0, 0.0),
+                    Point2::new(10.0, 0.0),
+                    Point2::new(10.0, 10.0),
+                ],
+                closed: true,
+            })
+        );
+        apply_named(&mut history, &mut project, &NamedCommand::Undo).unwrap();
+        assert!(project.drawing.entities.is_empty());
+    }
+
+    #[test]
+    fn polyline_with_one_point_is_rejected() {
+        let error = parse_script(["polyline", "1", "open", "1", "0", "0"]).unwrap_err();
+        assert!(error.contains("at least 2"));
     }
 }

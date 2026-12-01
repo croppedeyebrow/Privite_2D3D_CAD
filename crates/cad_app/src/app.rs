@@ -172,6 +172,7 @@ impl CadApp {
             undo_pressed,
             redo_pressed,
             escape_pressed,
+            enter_pressed,
             delete_pressed,
             new_pressed,
             open_pressed,
@@ -186,6 +187,7 @@ impl CadApp {
                 undo,
                 redo,
                 i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::N) && command,
                 i.key_pressed(egui::Key::O) && command,
@@ -201,6 +203,9 @@ impl CadApp {
         }
         if escape_pressed {
             self.draw_state = DrawState::Idle;
+        }
+        if enter_pressed {
+            self.finish_open_polyline();
         }
         if delete_pressed {
             self.delete_selection();
@@ -487,6 +492,42 @@ impl CadApp {
         let id = EntityId::new(self.next_entity_id);
         self.next_entity_id += 1;
         id
+    }
+
+    fn commit_polyline(&mut self, points: &[(f64, f64)], closed: bool) {
+        let id = self.alloc_entity_id();
+        match apply_named(
+            &mut self.history,
+            &mut self.session.project,
+            &NamedCommand::Polyline {
+                id,
+                layer_id: self.current_layer,
+                points: points
+                    .iter()
+                    .map(|point| Point2::new(point.0, point.1))
+                    .collect(),
+                closed,
+            },
+        ) {
+            Ok(()) => {
+                self.session.mark_dirty();
+                self.status_message = None;
+                self.draw_state = DrawState::Idle;
+            }
+            Err(err) => self.status_message = Some(err.to_string()),
+        }
+    }
+
+    /// Enter or a right click ends an open polyline. One vertex cancels it.
+    fn finish_open_polyline(&mut self) {
+        let DrawState::Polyline { points } = &self.draw_state else {
+            return;
+        };
+        let points = points.clone();
+        match tool::polyline_finish(&points) {
+            Some(points) => self.commit_polyline(&points, false),
+            None => self.draw_state = DrawState::Idle,
+        }
     }
 
     fn alloc_dimension_id(&mut self) -> DimensionId {
@@ -1004,6 +1045,10 @@ impl CadApp {
         center: (f32, f32),
         tolerance_mm: f64,
     ) {
+        if response.secondary_clicked() {
+            self.finish_open_polyline();
+            return;
+        }
         if !response.clicked() {
             return;
         }
@@ -1057,6 +1102,22 @@ impl CadApp {
             (Tool::Arc, DrawState::ArcStart { center: c, start }) => {
                 self.draw_state = DrawState::Idle;
                 self.add_entity(tool::arc_geometry(c, start, point));
+            }
+            (Tool::Polyline, DrawState::Idle) => {
+                self.draw_state = DrawState::Polyline {
+                    points: vec![point],
+                };
+            }
+            (Tool::Polyline, DrawState::Polyline { points }) => {
+                match tool::polyline_click(&points, world, point, tolerance_mm) {
+                    tool::PolylineGesture::Continue(points) => {
+                        self.draw_state = DrawState::Polyline { points };
+                    }
+                    tool::PolylineGesture::Commit { points, closed } => {
+                        self.commit_polyline(&points, closed);
+                    }
+                    tool::PolylineGesture::Ignore => {}
+                }
             }
             (Tool::Text, DrawState::Idle) => {
                 self.draw_state = DrawState::TextPending {
@@ -1347,6 +1408,11 @@ fn draw_tool_preview(
         }
         DrawState::ArcCenter(arc_center) => Some(tool::line_geometry(*arc_center, hover)),
         DrawState::ArcStart { center: c, start } => Some(tool::arc_geometry(*c, *start, hover)),
+        DrawState::Polyline { points } if !points.is_empty() => {
+            let mut preview = points.clone();
+            preview.push(hover);
+            Some(tool::polyline_geometry(&preview, false))
+        }
         DrawState::DimensionStart { kind, start } => {
             draw_dimension_layout(
                 painter,

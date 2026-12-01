@@ -36,6 +36,93 @@ pub fn distance(a: Point2, b: Point2) -> LengthMm {
     LengthMm(dx.hypot(dy))
 }
 
+/// Shortest distance from `point` to the visible stroke of `geometry`.
+///
+/// Lines, polylines, rectangles, and arcs use their segments or arc. A circle
+/// or arc also counts its centre, so a click there still lands on the entity.
+/// Text is its origin.
+#[must_use]
+pub fn distance_to_geometry(geometry: &EntityGeometry, point: Point2) -> LengthMm {
+    let edge = match geometry {
+        EntityGeometry::Line(line) => distance_to_segment(point, line.start, line.end).0,
+        EntityGeometry::Polyline(polyline) => distance_to_polyline(point, polyline),
+        EntityGeometry::Rectangle(rect) => distance_to_rectangle(point, rect),
+        EntityGeometry::Circle(circle) => {
+            let radial = (distance(point, circle.center).0 - circle.radius.0).abs();
+            radial.min(distance(point, circle.center).0)
+        }
+        EntityGeometry::Arc(arc) => distance_to_arc(point, arc),
+        EntityGeometry::Text(text) => distance(point, text.origin).0,
+    };
+    LengthMm(edge)
+}
+
+fn distance_to_segment(point: Point2, start: Point2, end: Point2) -> LengthMm {
+    let dx = end.x.0 - start.x.0;
+    let dy = end.y.0 - start.y.0;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= DEFAULT_EPSILON_MM * DEFAULT_EPSILON_MM {
+        return distance(point, start);
+    }
+    let t = ((point.x.0 - start.x.0) * dx + (point.y.0 - start.y.0) * dy) / len_sq;
+    let t = t.clamp(0.0, 1.0);
+    distance(point, Point2::new(start.x.0 + t * dx, start.y.0 + t * dy))
+}
+
+fn distance_to_polyline(point: Point2, polyline: &Polyline) -> f64 {
+    let mut best = polyline
+        .points
+        .windows(2)
+        .map(|pair| distance_to_segment(point, pair[0], pair[1]).0)
+        .fold(f64::INFINITY, f64::min);
+    if polyline.closed {
+        if let (Some(&first), Some(&last)) = (polyline.points.first(), polyline.points.last()) {
+            best = best.min(distance_to_segment(point, last, first).0);
+        }
+    }
+    best
+}
+
+fn distance_to_rectangle(point: Point2, rect: &Rectangle) -> f64 {
+    let corners = rectangle_corners(rect);
+    corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .take(4)
+        .map(|(&start, &end)| distance_to_segment(point, start, end).0)
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn distance_to_arc(point: Point2, arc: &Arc) -> f64 {
+    let center_dist = distance(point, arc.center).0;
+    let along_curve = if center_dist <= DEFAULT_EPSILON_MM {
+        arc.radius.0
+    } else {
+        let angle = (point.y.0 - arc.center.y.0).atan2(point.x.0 - arc.center.x.0);
+        if angle_within_sweep(arc.start_angle.0, arc.sweep_angle.0, angle) {
+            (center_dist - arc.radius.0).abs()
+        } else {
+            distance(point, arc_start_point(arc))
+                .0
+                .min(distance(point, arc_end_point(arc)).0)
+        }
+    };
+    along_curve.min(center_dist)
+}
+
+fn angle_within_sweep(start: f64, sweep: f64, angle: f64) -> bool {
+    if sweep.abs() >= std::f64::consts::TAU - DEFAULT_ANGLE_EPSILON_RAD {
+        return true;
+    }
+    let delta = angle - start;
+    if sweep > 0.0 {
+        delta.rem_euclid(std::f64::consts::TAU) <= sweep + DEFAULT_ANGLE_EPSILON_RAD
+    } else {
+        let clockwise = (-delta).rem_euclid(std::f64::consts::TAU);
+        -clockwise >= sweep - DEFAULT_ANGLE_EPSILON_RAD
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------
@@ -322,6 +409,78 @@ mod tests {
     #[test]
     fn calculates_distance_in_mm() {
         assert_eq!(distance(point(0.0, 0.0), point(3.0, 4.0)), LengthMm(5.0));
+    }
+
+    fn close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1.0e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn distance_to_line_uses_the_segment_not_only_its_endpoints() {
+        let geometry = EntityGeometry::Line(Line {
+            start: point(0.0, 0.0),
+            end: point(10.0, 0.0),
+        });
+        close(distance_to_geometry(&geometry, point(2.5, 0.4)).0, 0.4);
+    }
+
+    #[test]
+    fn distance_to_circle_is_the_rim_or_the_centre() {
+        let geometry = EntityGeometry::Circle(Circle {
+            center: point(0.0, 0.0),
+            radius: LengthMm(10.0),
+        });
+        close(
+            distance_to_geometry(&geometry, point(10.0, 1.0)).0,
+            (101.0_f64.sqrt() - 10.0).abs(),
+        );
+        close(distance_to_geometry(&geometry, point(0.0, 0.0)).0, 0.0);
+    }
+
+    #[test]
+    fn distance_to_rectangle_uses_an_edge() {
+        let geometry = EntityGeometry::Rectangle(Rectangle {
+            origin: point(0.0, 0.0),
+            width: LengthMm(10.0),
+            height: LengthMm(10.0),
+        });
+        close(distance_to_geometry(&geometry, point(5.0, -0.2)).0, 0.2);
+    }
+
+    #[test]
+    fn distance_to_arc_follows_the_sweep_and_falls_back_to_the_ends() {
+        let geometry = EntityGeometry::Arc(Arc {
+            center: point(0.0, 0.0),
+            radius: LengthMm(10.0),
+            start_angle: AngleRad(0.0),
+            sweep_angle: AngleRad(std::f64::consts::FRAC_PI_2),
+        });
+        let on_sweep = point(
+            10.0 / std::f64::consts::SQRT_2,
+            10.0 / std::f64::consts::SQRT_2,
+        );
+        close(distance_to_geometry(&geometry, on_sweep).0, 0.0);
+        let past_end = point(-0.2, 10.0);
+        close(
+            distance_to_geometry(&geometry, past_end).0,
+            distance(past_end, point(0.0, 10.0)).0,
+        );
+        close(distance_to_geometry(&geometry, point(0.0, 0.0)).0, 0.0);
+    }
+
+    #[test]
+    fn distance_to_closed_polyline_includes_the_closing_segment() {
+        let points = vec![point(0.0, 0.0), point(10.0, 0.0), point(10.0, 10.0)];
+        let open = EntityGeometry::Polyline(Polyline {
+            points: points.clone(),
+            closed: false,
+        });
+        let closed = EntityGeometry::Polyline(Polyline {
+            points,
+            closed: true,
+        });
+        close(distance_to_geometry(&open, point(5.0, 5.0)).0, 5.0);
+        close(distance_to_geometry(&closed, point(5.0, 5.0)).0, 0.0);
     }
 
     #[test]

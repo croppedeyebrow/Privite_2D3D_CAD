@@ -26,7 +26,7 @@ fn print_help() {
          \x20 batch-export <directory>\n\
          \x20 inspect <path.cadproj>\n\
          \x20 recover <path.cadproj>\n\
-         \x20 run <in.cadproj> <out.cadproj> line|circle|move|undo ..."
+         \x20 run <in.cadproj> <out.cadproj> line|circle|polyline|move|undo ..."
     );
 }
 
@@ -383,6 +383,47 @@ mod tests {
         cad_command::apply_script(&mut expected, &script).unwrap();
         assert_eq!(loaded.drawing, expected.drawing);
         assert_eq!(loaded.drawing.entities.len(), 2);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn run_replays_a_closed_polyline() {
+        let dir = temp_dir();
+        let input = dir.join("in.cadproj");
+        let output = dir.join("out.cadproj");
+        cad_io::save_project(&Project::default(), &input).unwrap();
+
+        let result = run(
+            "run",
+            args(&[
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "polyline",
+                "1",
+                "closed",
+                "3",
+                "0",
+                "0",
+                "30",
+                "0",
+                "30",
+                "40",
+            ]),
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let loaded = cad_io::load_project(&output).unwrap();
+        assert_eq!(
+            loaded.drawing.entities[0].geometry,
+            EntityGeometry::Polyline(cad_core::Polyline {
+                points: vec![
+                    Point2::new(0.0, 0.0),
+                    Point2::new(30.0, 0.0),
+                    Point2::new(30.0, 40.0),
+                ],
+                closed: true,
+            })
+        );
 
         fs::remove_dir_all(&dir).ok();
     }
