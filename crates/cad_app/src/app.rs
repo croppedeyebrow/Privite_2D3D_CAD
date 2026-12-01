@@ -60,6 +60,12 @@ pub struct CadApp {
     status_message: Option<String>,
     /// Set when New or Open would discard unsaved edits.
     pending_discard: Option<DiscardAction>,
+    /// When set, the next line or polyline vertex stays on one axis.
+    ortho: bool,
+    /// Millimetre length typed while a segment is in progress.
+    distance_text: String,
+    /// Last guided pointer, in drawing millimetres.
+    guided_hover: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +147,9 @@ impl Default for CadApp {
             next_group_id: 1,
             status_message: None,
             pending_discard: None,
+            ortho: false,
+            distance_text: String::new(),
+            guided_hover: None,
         }
     }
 }
@@ -173,6 +182,7 @@ impl CadApp {
             redo_pressed,
             escape_pressed,
             enter_pressed,
+            ortho_pressed,
             delete_pressed,
             new_pressed,
             open_pressed,
@@ -188,6 +198,7 @@ impl CadApp {
                 redo,
                 i.key_pressed(egui::Key::Escape),
                 i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::F8),
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::N) && command,
                 i.key_pressed(egui::Key::O) && command,
@@ -203,6 +214,10 @@ impl CadApp {
         }
         if escape_pressed {
             self.draw_state = DrawState::Idle;
+            self.distance_text.clear();
+        }
+        if ortho_pressed {
+            self.ortho = !self.ortho;
         }
         if enter_pressed {
             self.finish_open_polyline();
@@ -378,6 +393,8 @@ impl CadApp {
         self.next_entity_id = next_entity_id;
         self.next_dimension_id = next_dimension_id;
         self.next_group_id = next_group_id;
+        self.distance_text.clear();
+        self.guided_hover = None;
         self.status_message = notice;
     }
 
@@ -485,6 +502,7 @@ impl CadApp {
         if self.tool != tool {
             self.tool = tool;
             self.draw_state = DrawState::Idle;
+            self.distance_text.clear();
         }
     }
 
@@ -618,6 +636,15 @@ impl CadApp {
                     {
                         self.set_tool(tool);
                     }
+                }
+
+                ui.separator();
+                if ui
+                    .selectable_label(self.ortho, "직교")
+                    .on_hover_text("F8")
+                    .clicked()
+                {
+                    self.ortho = !self.ortho;
                 }
 
                 ui.separator();
@@ -844,8 +871,8 @@ impl CadApp {
             let hover_world = response
                 .hover_pos()
                 .map(|p| self.camera.screen_to_world(center, (p.x, p.y)));
-            let snapped_hover = hover_world
-                .map(|w| tool::snap_point(&self.session.project.drawing, w, tolerance_mm));
+            let snapped_hover = hover_world.map(|w| self.guide_point(w, tolerance_mm));
+            self.guided_hover = snapped_hover;
 
             status = self.status_line(snapped_hover);
 
@@ -920,8 +947,9 @@ impl CadApp {
         let position = snapped_hover.map_or_else(String::new, |world| {
             format!("x: {:.2} mm, y: {:.2} mm   |   ", world.0, world.1)
         });
+        let ortho = if self.ortho { "   |   직교" } else { "" };
         format!(
-            "{position}zoom: {:.2} px/mm   |   tool: {}",
+            "{position}zoom: {:.2} px/mm   |   tool: {}{ortho}",
             self.camera.zoom,
             self.tool.label()
         )
@@ -1056,7 +1084,7 @@ impl CadApp {
             return;
         };
         let world = self.camera.screen_to_world(center, (pointer.x, pointer.y));
-        let point = tool::snap_point(&self.session.project.drawing, world, tolerance_mm);
+        let point = self.guide_point(world, tolerance_mm);
 
         match (self.tool, self.draw_state.clone()) {
             (Tool::Line, DrawState::Idle) => self.draw_state = DrawState::LineStart(point),
@@ -1249,7 +1277,56 @@ impl CadApp {
         }
     }
 
-    fn status_bar(&self, ctx: &egui::Context, status: &str) {
+    fn guide_point(&self, raw: (f64, f64), tolerance_mm: f64) -> (f64, f64) {
+        let drawing = &self.session.project.drawing;
+        if self.ortho {
+            if let Some(anchor) = tool::segment_anchor(&self.draw_state) {
+                let locked = tool::ortho_point(anchor, raw);
+                return tool::snap_point(drawing, locked, tolerance_mm);
+            }
+        }
+        tool::snap_point(drawing, raw, tolerance_mm)
+    }
+
+    fn commit_direct_distance(&mut self) {
+        let Some(anchor) = tool::segment_anchor(&self.draw_state) else {
+            return;
+        };
+        let Some(toward) = self.guided_hover else {
+            self.status_message = Some("방향을 커서에 먼저 두세요.".to_owned());
+            return;
+        };
+        let Ok(length) = self.distance_text.trim().parse::<f64>() else {
+            self.status_message = Some("거리는 mm 숫자입니다.".to_owned());
+            return;
+        };
+        let Some(end) = tool::point_at_distance(anchor, toward, length) else {
+            self.status_message = Some("양의 길이와 방향이 필요합니다.".to_owned());
+            return;
+        };
+        match self.draw_state.clone() {
+            DrawState::LineStart(start) => {
+                let id = self.alloc_entity_id();
+                self.apply_registry(&NamedCommand::Line {
+                    id,
+                    layer_id: self.current_layer,
+                    start: Point2::new(start.0, start.1),
+                    end: Point2::new(end.0, end.1),
+                });
+                self.draw_state = DrawState::Idle;
+                self.distance_text.clear();
+            }
+            DrawState::Polyline { mut points } => {
+                points.push(end);
+                self.draw_state = DrawState::Polyline { points };
+                self.distance_text.clear();
+                self.status_message = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context, status: &str) {
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(status);
@@ -1264,6 +1341,22 @@ impl CadApp {
                     self.session.project.drawing.entities.len(),
                     self.session.project.drawing.dimensions.len()
                 ));
+                if tool::segment_anchor(&self.draw_state).is_none() {
+                    self.distance_text.clear();
+                } else {
+                    ui.separator();
+                    ui.label("거리");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.distance_text)
+                            .desired_width(80.0)
+                            .hint_text("mm"),
+                    );
+                    let enter = response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if enter {
+                        self.commit_direct_distance();
+                    }
+                }
             });
         });
     }

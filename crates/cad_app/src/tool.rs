@@ -111,6 +111,50 @@ pub enum DrawState {
     },
 }
 
+/// Locks `cursor` to the horizontal or vertical axis through `anchor`.
+/// The axis with the larger travel wins. Equal travel stays horizontal.
+#[must_use]
+pub fn ortho_point(anchor: (f64, f64), cursor: (f64, f64)) -> (f64, f64) {
+    let dx = (cursor.0 - anchor.0).abs();
+    let dy = (cursor.1 - anchor.1).abs();
+    if dx >= dy {
+        (cursor.0, anchor.1)
+    } else {
+        (anchor.0, cursor.1)
+    }
+}
+
+/// Point `distance_mm` away from `anchor` toward `toward`.
+/// A non-positive length or a cursor still on the anchor has no direction.
+#[must_use]
+pub fn point_at_distance(
+    anchor: (f64, f64),
+    toward: (f64, f64),
+    distance_mm: f64,
+) -> Option<(f64, f64)> {
+    if !distance_mm.is_finite() || distance_mm <= 0.0 {
+        return None;
+    }
+    let dx = toward.0 - anchor.0;
+    let dy = toward.1 - anchor.1;
+    let length = dx.hypot(dy);
+    if length <= 1.0e-9 {
+        return None;
+    }
+    let scale = distance_mm / length;
+    Some((anchor.0 + dx * scale, anchor.1 + dy * scale))
+}
+
+/// The fixed end of the segment currently being drawn.
+#[must_use]
+pub fn segment_anchor(state: &DrawState) -> Option<(f64, f64)> {
+    match state {
+        DrawState::LineStart(start) => Some(*start),
+        DrawState::Polyline { points } => points.last().copied(),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn line_geometry(start: (f64, f64), end: (f64, f64)) -> EntityGeometry {
     EntityGeometry::Line(Line {
@@ -394,6 +438,23 @@ mod tests {
             })
             .unwrap();
         project.drawing
+    }
+
+    #[test]
+    fn ortho_point_keeps_the_longer_axis() {
+        assert_eq!(ortho_point((0.0, 0.0), (10.0, 3.0)), (10.0, 0.0));
+        assert_eq!(ortho_point((0.0, 0.0), (3.0, 10.0)), (0.0, 10.0));
+        assert_eq!(ortho_point((1.0, 2.0), (-9.0, 4.0)), (-9.0, 2.0));
+        assert_eq!(ortho_point((0.0, 0.0), (10.0, 10.0)), (10.0, 0.0));
+    }
+
+    #[test]
+    fn point_at_distance_scales_the_direction() {
+        let end = point_at_distance((0.0, 0.0), (3.0, 4.0), 100.0).unwrap();
+        assert!((end.0 - 60.0).abs() < 1.0e-9);
+        assert!((end.1 - 80.0).abs() < 1.0e-9);
+        assert_eq!(point_at_distance((0.0, 0.0), (1.0, 0.0), 0.0), None);
+        assert_eq!(point_at_distance((1.0, 1.0), (1.0, 1.0), 10.0), None);
     }
 
     #[test]
