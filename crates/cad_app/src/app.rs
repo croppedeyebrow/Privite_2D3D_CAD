@@ -10,8 +10,8 @@ use cad_command::{
     apply_named, drawing_report, CommandError, CommandHistory, DrawingCommand, NamedCommand,
 };
 use cad_core::{
-    AngleRad, DimensionId, DimensionTolerance, Entity, EntityGeometry, EntityId, Group, GroupId, LayerId, LengthMm,
-    Point2, Project, ValidationSeverity, DEFAULT_LAYER_ID,
+    AngleRad, DimensionId, DimensionTolerance, Entity, EntityGeometry, EntityId, Group, GroupId,
+    LayerId, LengthMm, Point2, Project, ValidationSeverity, DEFAULT_LAYER_ID,
 };
 use cad_render::{dimension_layout, RenderPrimitive, TEXT_HEIGHT};
 

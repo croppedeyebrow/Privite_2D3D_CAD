@@ -10,6 +10,7 @@ This first milestone intentionally uses only the Rust standard library. External
 
 - `cad_core`: domain model and stable identifiers
 - `cad_geometry`: deterministic geometry primitives
+- `cad_kernel`: pure-Rust rectangular extrude, volume, and bounding box
 - `cad_tolerance`: tolerance calculations and traces
 - `cad_command`: command execution and undo/redo boundaries
 - `cad_render`: render model boundary

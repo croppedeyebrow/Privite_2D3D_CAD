@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/cad_core",
     "crates/cad_geometry",
+    "crates/cad_kernel",
     "crates/cad_tolerance",
     "crates/cad_command",
     "crates/cad_render",

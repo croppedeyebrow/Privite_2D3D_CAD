@@ -623,6 +623,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cad_kernel"
+version = "0.1.0"
+
+[[package]]
 name = "cad_render"
 version = "0.1.0"
 dependencies = [
