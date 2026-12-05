@@ -28,7 +28,7 @@ fn print_help() {
          \x20 batch-export <directory>\n\
          \x20 inspect <path.cadproj>\n\
          \x20 recover <path.cadproj>\n\
-         \x20 run <in.cadproj> <out.cadproj> line|circle|polyline|move|undo ..."
+         \x20 run <in.cadproj> <out.cadproj> line|circle|polyline|move|dimension|undo ..."
     );
 }
 
@@ -213,7 +213,9 @@ fn finish_recovery(project: &Project, original: &Path, source: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cad_core::{Entity, EntityGeometry, EntityId, Line, Point2, DEFAULT_LAYER_ID};
+    use cad_core::{
+        DimensionKind, Entity, EntityGeometry, EntityId, Line, Point2, DEFAULT_LAYER_ID,
+    };
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -452,6 +454,72 @@ mod tests {
                 closed: true,
             })
         );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn r1_edits_the_example_drawing_saves_it_and_exports_svg() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/d0/baseline.cadproj");
+        let original = fs::read(&fixture).unwrap();
+        let dir = temp_dir();
+        let output = dir.join("edited.cadproj");
+        let svg_path = dir.join("edited.svg");
+        let script = [
+            "line",
+            "3",
+            "0",
+            "0",
+            "0",
+            "60",
+            "dimension",
+            "horizontal",
+            "1",
+            "0",
+            "0",
+            "100",
+            "0",
+            "10",
+        ];
+
+        let mut run_args = vec![
+            fixture.to_str().unwrap().to_owned(),
+            output.to_str().unwrap().to_owned(),
+        ];
+        run_args.extend(script.iter().map(|word| (*word).to_owned()));
+        let result = run("run", run_args.into_iter());
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fs::read(&fixture).unwrap(), original);
+
+        let loaded = cad_io::load_project(&output).unwrap();
+        let mut expected = cad_io::load_project(&fixture).unwrap();
+        cad_command::apply_script(&mut expected, &cad_command::parse_script(script).unwrap())
+            .unwrap();
+        assert_eq!(loaded.drawing, expected.drawing);
+        assert!(loaded
+            .drawing
+            .entities
+            .iter()
+            .any(|entity| entity.id == EntityId::new(1)));
+        assert!(loaded
+            .drawing
+            .entities
+            .iter()
+            .any(|entity| entity.id == EntityId::new(2)));
+        assert_eq!(loaded.drawing.entities.len(), 3);
+        assert_eq!(loaded.drawing.dimensions.len(), 1);
+        assert_eq!(loaded.drawing.dimensions[0].kind, DimensionKind::Horizontal);
+
+        let exported = run(
+            "export",
+            args(&[output.to_str().unwrap(), svg_path.to_str().unwrap()]),
+        );
+        assert!(exported.is_ok(), "{exported:?}");
+        let svg = fs::read_to_string(&svg_path).unwrap();
+        assert!(svg.contains("x1=\"0\" y1=\"-10\" x2=\"100\" y2=\"-10\""));
+        assert!(svg.contains("100.00"));
+        assert!(svg.contains("x1=\"0\" y1=\"-0\" x2=\"0\" y2=\"-60\""));
 
         fs::remove_dir_all(&dir).ok();
     }

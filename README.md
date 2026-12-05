@@ -18,6 +18,14 @@ This first milestone intentionally uses only the Rust standard library. External
 - `cad_cli`: command-line entry point
 - `cad_app`: GUI entry point boundary
 
+## Run
+
+```text
+powershell -ExecutionPolicy Bypass -File scripts/run.ps1
+```
+
+That builds `cad_app` and opens the CAD Studio window.
+
 ## Verification
 
 ```text

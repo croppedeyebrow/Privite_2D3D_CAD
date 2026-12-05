@@ -10,8 +10,8 @@ use cad_command::{
     apply_named, drawing_report, CommandError, CommandHistory, DrawingCommand, NamedCommand,
 };
 use cad_core::{
-    AngleRad, Dimension, DimensionId, DimensionTolerance, Entity, EntityGeometry, EntityId, Group,
-    GroupId, LayerId, LengthMm, Point2, Project, ValidationSeverity, DEFAULT_LAYER_ID,
+    AngleRad, DimensionId, DimensionTolerance, Entity, EntityGeometry, EntityId, Group, GroupId, LayerId, LengthMm,
+    Point2, Project, ValidationSeverity, DEFAULT_LAYER_ID,
 };
 use cad_render::{dimension_layout, RenderPrimitive, TEXT_HEIGHT};
 
@@ -1162,15 +1162,14 @@ impl CadApp {
             (_, DrawState::DimensionStart { kind, start }) => {
                 self.draw_state = DrawState::Idle;
                 let id = self.alloc_dimension_id();
-                self.execute(DrawingCommand::AddDimension(Dimension {
+                self.apply_registry(&NamedCommand::Dimension {
                     id,
                     kind,
+                    layer_id: self.current_layer,
                     start: Point2::new(start.0, start.1),
                     end: Point2::new(point.0, point.1),
                     offset: LengthMm(DEFAULT_DIMENSION_OFFSET_MM),
-                    tolerance: DimensionTolerance::None,
-                    layer_id: self.current_layer,
-                }));
+                });
             }
             _ => {}
         }

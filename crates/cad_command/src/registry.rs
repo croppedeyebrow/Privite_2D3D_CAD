@@ -6,8 +6,8 @@
 //! earlier command in the same script.
 
 use cad_core::{
-    Circle, Entity, EntityGeometry, EntityId, LayerId, LengthMm, Line, Point2, Polyline,
-    DEFAULT_LAYER_ID,
+    Circle, Dimension, DimensionId, DimensionKind, DimensionTolerance, Entity, EntityGeometry,
+    EntityId, LayerId, LengthMm, Line, Point2, Polyline, DEFAULT_LAYER_ID,
 };
 
 use crate::{CommandError, CommandHistory, DrawingCommand, Project};
@@ -38,6 +38,15 @@ pub enum NamedCommand {
         dx: LengthMm,
         dy: LengthMm,
     },
+    /// A linear dimension. Tolerance stays unset; the label is the measured length.
+    Dimension {
+        id: DimensionId,
+        kind: DimensionKind,
+        layer_id: LayerId,
+        start: Point2,
+        end: Point2,
+        offset: LengthMm,
+    },
     Undo,
 }
 
@@ -49,6 +58,7 @@ impl NamedCommand {
             Self::Circle { .. } => "circle",
             Self::Polyline { .. } => "polyline",
             Self::Move { .. } => "move",
+            Self::Dimension { .. } => "dimension",
             Self::Undo => "undo",
         }
     }
@@ -99,6 +109,22 @@ impl NamedCommand {
                 dx: *dx,
                 dy: *dy,
             }),
+            Self::Dimension {
+                id,
+                kind,
+                layer_id,
+                start,
+                end,
+                offset,
+            } => Some(DrawingCommand::AddDimension(Dimension {
+                id: *id,
+                kind: *kind,
+                start: *start,
+                end: *end,
+                offset: *offset,
+                tolerance: DimensionTolerance::None,
+                layer_id: *layer_id,
+            })),
             Self::Undo => None,
         }
     }
@@ -144,15 +170,16 @@ pub fn apply_script(project: &mut Project, commands: &[NamedCommand]) -> Result<
     Ok(())
 }
 
-/// Parses `line`, `circle`, `polyline`, `move`, and `undo` tokens.
+/// Parses `line`, `circle`, `polyline`, `move`, `dimension`, and `undo` tokens.
 ///
-/// Shapes are placed on the default layer. Numbers are millimetres.
+/// Shapes and dimensions are placed on the default layer. Numbers are millimetres.
 ///
 /// ```text
 /// line <id> <x1> <y1> <x2> <y2>
 /// circle <id> <cx> <cy> <radius>
 /// polyline <id> <open|closed> <count> <x> <y> ...
 /// move <id> <dx> <dy>
+/// dimension <horizontal|vertical|aligned> <id> <x1> <y1> <x2> <y2> <offset>
 /// undo
 /// ```
 ///
@@ -199,12 +226,43 @@ pub fn parse_script<'a>(
                 dx: token_length(&mut tokens, name)?,
                 dy: token_length(&mut tokens, name)?,
             },
+            "dimension" => NamedCommand::Dimension {
+                kind: token_dimension_kind(&mut tokens)?,
+                id: token_dimension_id(&mut tokens)?,
+                layer_id: DEFAULT_LAYER_ID,
+                start: token_point(&mut tokens, name)?,
+                end: token_point(&mut tokens, name)?,
+                offset: token_length(&mut tokens, name)?,
+            },
             "undo" => NamedCommand::Undo,
             other => return Err(format!("unknown command '{other}'")),
         };
         commands.push(command);
     }
     Ok(commands)
+}
+
+fn token_dimension_kind<'a>(
+    tokens: &mut impl Iterator<Item = &'a str>,
+) -> Result<DimensionKind, String> {
+    match next_token(tokens, "dimension")? {
+        "horizontal" => Ok(DimensionKind::Horizontal),
+        "vertical" => Ok(DimensionKind::Vertical),
+        "aligned" => Ok(DimensionKind::Aligned),
+        other => Err(format!(
+            "dimension: expected horizontal, vertical, or aligned, got '{other}'"
+        )),
+    }
+}
+
+fn token_dimension_id<'a>(
+    tokens: &mut impl Iterator<Item = &'a str>,
+) -> Result<DimensionId, String> {
+    let raw = next_token(tokens, "dimension")?;
+    let id = raw
+        .parse::<u64>()
+        .map_err(|_| format!("dimension: invalid id '{raw}'"))?;
+    Ok(DimensionId::new(id))
 }
 
 fn token_id<'a>(
@@ -419,6 +477,30 @@ mod tests {
         );
         apply_named(&mut history, &mut project, &NamedCommand::Undo).unwrap();
         assert!(project.drawing.entities.is_empty());
+    }
+
+    #[test]
+    fn dimension_script_adds_a_horizontal_dimension_and_undoes_it() {
+        let script =
+            parse_script(["dimension", "horizontal", "1", "0", "0", "100", "0", "10"]).unwrap();
+        let mut project = Project::default();
+        let mut history = CommandHistory::default();
+        apply_named(&mut history, &mut project, &script[0]).unwrap();
+        assert_eq!(project.drawing.dimensions.len(), 1);
+        assert_eq!(
+            project.drawing.dimensions[0].kind,
+            DimensionKind::Horizontal
+        );
+        assert_eq!(project.drawing.dimensions[0].offset, LengthMm(10.0));
+        apply_named(&mut history, &mut project, &NamedCommand::Undo).unwrap();
+        assert!(project.drawing.dimensions.is_empty());
+    }
+
+    #[test]
+    fn dimension_with_an_unknown_kind_is_rejected() {
+        let error =
+            parse_script(["dimension", "radius", "1", "0", "0", "10", "0", "10"]).unwrap_err();
+        assert!(error.contains("horizontal"));
     }
 
     #[test]
